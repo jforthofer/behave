@@ -258,12 +258,13 @@ void CrownFirebrandProcessor::processFlameHeight()
 	{
 		double con = 7.791e-03 * m_fireInt / denom;
 		double ylo = 1.;
-		double yhi = exp( con );
+		// y log(y) >= y - 1 for y >= 1. Avoid overflowing exp at low wind.
+		double yhi = con > 50.0 ? 1.0 + con : exp( con );
 		while( true )
 		{
 			double y = 0.5 * ( ylo + yhi );
 			double test = y * log( y );
-			if ( fabs( test - con ) <= 1.0e-06 )
+			if ( fabs( test - con ) <= 1.0e-06 || y == ylo || y == yhi )
 			{
 				m_flameHt = m_canopyHt * ( y - 1. ) / 2.94;
 				return;

@@ -335,8 +335,6 @@ void Sem::Contain::calcU( void )
 
 bool Sem::Contain::calcUh( double p, double h, double u, double *d )
 {
-    // lastUh is used to check sign change between previous and current step
-    static double lastUh = 0.0;
     double cosU = cos(u);
     double sinU = sin(u);
     *d = 0;
@@ -407,8 +405,6 @@ bool Sem::Contain::calcUh( double p, double h, double u, double *d )
     //      return false;		// MAF 6/2010
     //}
 
-    // Store uh in lastUh and returned value
-    lastUh = uh;
     *d = uh;
     return( true );
 }

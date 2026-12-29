@@ -13,8 +13,6 @@ SET(CMAKE_CXX_STANDARD 14)
 
 PROJECT(behave)
 
-INCLUDE_DIRECTORIES(${CMAKE_SOURCE_DIR}/src/behave)      
-
 # optional test executable
 OPTION(TEST_BEHAVE "Enable Testing" ON)
 OPTION(TEST_MORTALITY "Enable Mortality Testing" ON)
@@ -55,6 +53,7 @@ IF(COMPUTE_SPOT_TORCHING_TREES)
 ENDIF()
 
 SET(SOURCE
+    src/behave/behaveGrid.cpp
     src/behave/behaveRun.cpp
     src/behave/behaveUnits.cpp
     src/behave/canopy_coefficient_table.cpp
@@ -100,11 +99,13 @@ SET(SOURCE
     src/behave/CrownFirebrandProcessor.cpp)
 
 SET(HEADERS
+    src/behave/behaveGrid.h
     src/behave/behaveRun.h
     src/behave/behaveUnits.h
     src/behave/canopy_coefficient_table.h
     src/behave/chaparralFuel.h
     src/behave/Contain.h
+    src/behave/containEnums.h
     src/behave/ContainAdapter.h
     src/behave/ContainForce.h
     src/behave/ContainForceAdapter.h
@@ -146,57 +147,60 @@ SET(HEADERS
 SOURCE_GROUP("Behave Core Source Files" FILES ${SOURCE})
 SOURCE_GROUP("Behave Core Header Files" FILES ${HEADERS})
 
+ADD_LIBRARY(behave_core STATIC ${SOURCE} ${HEADERS})
+TARGET_INCLUDE_DIRECTORIES(behave_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/behave)
+
+OPTION(BEHAVE_ENABLE_OPENMP "Enable OpenMP grid execution when available" ON)
+IF(BEHAVE_ENABLE_OPENMP)
+    FIND_PACKAGE(OpenMP QUIET)
+    IF(TARGET OpenMP::OpenMP_CXX)
+        TARGET_LINK_LIBRARIES(behave_core PRIVATE OpenMP::OpenMP_CXX)
+        TARGET_COMPILE_DEFINITIONS(behave_core PRIVATE BEHAVE_HAS_OPENMP)
+    ELSE()
+        MESSAGE(STATUS "OpenMP C++ target unavailable. Building serial grid only.")
+    ENDIF()
+ENDIF()
+
+OPTION(BEHAVE_BUILD_GRID_TESTS "Build grid regression tests" ON)
+OPTION(BEHAVE_BUILD_BENCHMARKS "Build grid benchmarks" OFF)
+
+FUNCTION(behave_executable name source)
+    ADD_EXECUTABLE(${name} ${source})
+    TARGET_LINK_LIBRARIES(${name} PRIVATE behave_core)
+ENDFUNCTION()
+
 IF(TEST_BEHAVE)
-        SET(BOOST_TEST_SOURCE
-            src/testBehave/testBehave.cpp)
-        ADD_EXECUTABLE(testBehave 
-            ${SOURCE}
-            ${BOOST_TEST_SOURCE}
-            ${HEADERS})
-        TARGET_LINK_LIBRARIES(testBehave)
+    behave_executable(testBehave src/testBehave/testBehave.cpp)
 ENDIF()
 
 IF(TEST_MORTALITY)
-    SET(BOOST_TEST_SOURCE
-            src/testMortality/mortality_client.cpp)
-    ADD_EXECUTABLE(testMortality
-            ${SOURCE}
-            ${BOOST_TEST_SOURCE}
-            ${HEADERS})
-    TARGET_LINK_LIBRARIES(testMortality)
+    behave_executable(testMortality src/testMortality/mortality_client.cpp)
 ENDIF()
 
 IF(EXAMPLE_APP)
-    ADD_EXECUTABLE(behave 
-        ${SOURCE} 
-        src/behave/client.cpp 
-        ${HEADERS})
+    behave_executable(behave src/behave/client.cpp)
 ENDIF()
 
 IF(RAWS_BATCH)
-    ADD_EXECUTABLE(behave-raws-batch
-        ${SOURCE}
-        src/rawsBatch/behaveRawsBatch.cpp
-        ${HEADERS})
+    behave_executable(behave-raws-batch src/rawsBatch/behaveRawsBatch.cpp)
 ENDIF()
 
 IF(COMPUTE_SPOT_PILE)
-    ADD_EXECUTABLE(compute_spot_distance_pile
-        ${SOURCE}
-        src/spotDistancePile/computePileSpottingDistance.cpp
-        ${HEADERS})
+    behave_executable(compute_spot_distance_pile src/spotDistancePile/computePileSpottingDistance.cpp)
 ENDIF()
 
 IF(COMPUTE_SPOT_SURFACE)
-    ADD_EXECUTABLE(compute_spot_distance_surface
-        ${SOURCE}
-        src/spotDistanceSurface/computeSurfaceSpottingDistance.cpp
-        ${HEADERS})
+    behave_executable(compute_spot_distance_surface src/spotDistanceSurface/computeSurfaceSpottingDistance.cpp)
 ENDIF()
 
 IF(COMPUTE_SPOT_TORCHING_TREES)
-    ADD_EXECUTABLE(compute_spot_distance_trees
-        ${SOURCE}
-        src/spotDistanceTorchingTrees/computeTorchingTreesSpottingDistance.cpp
-        ${HEADERS})
+    behave_executable(compute_spot_distance_trees src/spotDistanceTorchingTrees/computeTorchingTreesSpottingDistance.cpp)
+ENDIF()
+
+IF(BEHAVE_BUILD_GRID_TESTS)
+    behave_executable(testGrid src/testGrid/testGrid.cpp)
+ENDIF()
+
+IF(BEHAVE_BUILD_BENCHMARKS)
+    behave_executable(benchmarkGrid src/benchmarkGrid/benchmarkGrid.cpp)
 ENDIF()

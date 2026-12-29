@@ -80,6 +80,8 @@ void Spot::memberwiseCopyAssignment(const Spot& rhs)
     mountainDistanceFromBurningPile_ = rhs.mountainDistanceFromBurningPile_;
     mountainDistanceFromSurfaceFire_ = rhs.mountainDistanceFromBurningPile_;
     mountainDistanceFromTorchingTrees_ = rhs.mountainDistanceFromBurningPile_;
+    flatDistanceFromActiveCrown_ = rhs.flatDistanceFromActiveCrown_;
+    mountainDistanceFromActiveCrown_ = rhs.mountainDistanceFromActiveCrown_;
 }
 
 void Spot::initializeMembers()
@@ -148,6 +150,8 @@ void Spot::initializeMembers()
     firebrandHeightFromBurningPile_ = 0.0;
     firebrandHeightFromSurfaceFire_ = 0.0;
     firebrandHeightFromTorchingTrees_ = 0.0;
+    flatDistanceFromActiveCrown_ = 0.0;
+    mountainDistanceFromActiveCrown_ = 0.0;
     flatDistanceFromBurningPile_ = 0.0;
     flatDistanceFromSurfaceFire_ = 0.0;
     flatDistanceFromTorchingTrees_ = 0.0;
@@ -302,13 +306,8 @@ void Spot::calculateSpottingDistanceFromActiveCrown() {
     double windHeight = 6.096; //20ft in meters
     double emberDiamMm = 0.5;
 
-    CrownFirebrandProcessor *processor = new CrownFirebrandProcessor(treeHeight,
-                                                                     firelineIntensity,
-                                                                     windSpeed,
-                                                                     windHeight,
-                                                                     emberDiamMm);
-
-    double flatDistM    = processor->getFirebrandDistance();// m
+    CrownFirebrandProcessor processor(treeHeight, firelineIntensity, windSpeed, windHeight, emberDiamMm);
+    double flatDistM = processor.getFirebrandDistance();
     flatDistanceFromActiveCrown_ = LengthUnits::toBaseUnits(flatDistM, LengthUnits::Meters);
 
     double flatDistMi = LengthUnits::fromBaseUnits(flatDistanceFromActiveCrown_, LengthUnits::Miles);
@@ -333,6 +332,7 @@ void Spot::calculateSpottingDistanceFromSurfaceFire()
     // Initialize return values
     firebrandHeightFromSurfaceFire_ = 0.0;
     flatDistanceFromSurfaceFire_ = 0.0;
+    mountainDistanceFromSurfaceFire_ = 0.0;
     firebrandDrift_ = 0.0;
 
     // Determine maximum firebrand height
@@ -691,6 +691,11 @@ double Spot::getMaxMountainousTerrainSpottingDistanceFromSurfaceFire(LengthUnits
 double Spot::getMaxMountainousTerrainSpottingDistanceFromTorchingTrees(LengthUnits::LengthUnitsEnum spottingDistanceUnits) const
 {
     return LengthUnits::fromBaseUnits(mountainDistanceFromTorchingTrees_, spottingDistanceUnits);
+}
+
+double Spot::getMaxFlatTerrainSpottingDistanceFromActiveCrown(LengthUnits::LengthUnitsEnum units) const
+{
+    return LengthUnits::fromBaseUnits(flatDistanceFromActiveCrown_, units);
 }
 
 double Spot::getMaxMountainousTerrainSpottingDistanceFromActiveCrown(LengthUnits::LengthUnitsEnum spottingDistanceUnits) const

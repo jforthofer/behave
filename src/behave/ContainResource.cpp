@@ -76,7 +76,7 @@ Sem::ContainResource::ContainResource(
     m_baseCost(baseCost),
     m_hourCost(hourCost),
     m_flank(flank),
-    m_desc(desc)
+    m_desc(desc ? desc : "")
 {
     return;
 }
@@ -120,7 +120,7 @@ double Sem::ContainResource::baseCost( void ) const
 
 char * Sem::ContainResource::description( void ) const
 {
-    return( m_desc );
+    return &m_desc[0];
 }
 
 //------------------------------------------------------------------------------

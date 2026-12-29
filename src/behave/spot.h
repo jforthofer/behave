@@ -119,6 +119,7 @@ public:
     double getMaxMountainousTerrainSpottingDistanceFromSurfaceFire(LengthUnits::LengthUnitsEnum spottingDistanceUnits) const;
     double getMaxMountainousTerrainSpottingDistanceFromTorchingTrees(LengthUnits::LengthUnitsEnum spottingDistanceUnits) const;
 
+    double getMaxFlatTerrainSpottingDistanceFromActiveCrown(LengthUnits::LengthUnitsEnum units) const;
     double getMaxMountainousTerrainSpottingDistanceFromActiveCrown(LengthUnits::LengthUnitsEnum spottingDistanceUnits) const;
 
 protected:

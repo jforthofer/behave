@@ -11,7 +11,7 @@
 #define _CONTAINRESOURCE_H_INCLUDED_
 
 // Custom files
-//#include "ContainForce.h"
+#include <string>
 
 namespace Sem
 {
@@ -85,7 +85,7 @@ protected:
     double  m_baseCost;         //!< Base resource cost
     double  m_hourCost;         //!< Hourly resource cost
     Sem::ContainFlank m_flank;  //!< Both, Left, or Right flank attack
-    char * m_desc;             //!< Resource description
+    mutable std::string m_desc;             //!< Resource description
 
     friend class ContainForce;
 };

@@ -907,6 +907,11 @@ double Surface::getAspenMortality(FractionUnits::FractionUnitsEnum mortalityUnit
     return FractionUnits::fromBaseUnits(surfaceFire_.getAspenMortality(), mortalityUnits);
 }
 
+double Surface::getInputWindSpeed(SpeedUnits::SpeedUnitsEnum units) const
+{
+    return surfaceInputs_.getWindSpeed(units);
+}
+
 double Surface::getWindSpeed(SpeedUnits::SpeedUnitsEnum windSpeedUnits,
     WindHeightInputMode::WindHeightInputModeEnum windHeightInputMode) const
 {

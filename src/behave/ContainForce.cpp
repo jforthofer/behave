@@ -339,7 +339,7 @@ char * Sem::ContainForce::resourceDescription( int index ) const
 {
     if ( index >= 0 && index < m_count )
     {
-        return( m_cr[index]->m_desc );
+        return m_cr[index]->description();
     }
     return( "" );
 }

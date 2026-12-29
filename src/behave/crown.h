@@ -57,6 +57,8 @@ class Crown
 public:
     Crown() = delete; // No default constructor
     Crown(FuelModels& fuelModels);
+    explicit Crown(const FuelModels& fuelModels);
+    Crown(FuelModels&&) = delete;
     ~Crown();
 
     Crown(const Crown& rhs);
@@ -196,7 +198,7 @@ protected:
             scott_and_reinhardt
         };
     };
-    FuelModels* fuelModels_;
+    const FuelModels* fuelModels_;
     CrownInputs crownInputs_;
 
     // SURFACE module components

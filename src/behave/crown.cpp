@@ -35,6 +35,11 @@
 #include "windSpeedUtility.h"
 
 Crown::Crown(FuelModels& fuelModels)
+    : Crown(static_cast<const FuelModels&>(fuelModels))
+{
+}
+
+Crown::Crown(const FuelModels& fuelModels)
     : surfaceFuel_(fuelModels), crownFuel_(fuelModels)
 {
     fuelModels_ = &fuelModels;
@@ -180,7 +185,17 @@ void Crown::doCrownRunScottAndReinhardt()
     if (surfaceFuel_.getWindAdjustmentFactorCalculationMethod() == WindAdjustmentFactorCalculationMethod::UseCrownRatio) {
       surfaceFuel_.setCrownRatio(crownRatio, FractionUnits::Fraction);
     }
-    const double windSpeed = surfaceFuel_.getWindSpeed(SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
+    // Before the surface run the wind adjustment can still reflect the last
+    // fuel bed. Use the measured wind directly when it is available.
+    double windSpeed = surfaceFuel_.getInputWindSpeed(SpeedUnits::FeetPerMinute);
+    if (surfaceFuel_.getWindHeightInputMode() == WindHeightInputMode::TenMeter)
+    {
+        windSpeed = WindSpeedUtility().windSpeedAtTwentyFeetFromTenMeter(windSpeed);
+    }
+    else if (surfaceFuel_.getWindHeightInputMode() == WindHeightInputMode::DirectMidflame)
+    {
+        windSpeed = surfaceFuel_.getWindSpeed(SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
+    }
     surfaceFuel_.setWindSpeed(windSpeed, SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
     surfaceFuel_.doSurfaceRunInDirectionOfMaxSpread();
     surfaceFireSpreadRate_ = surfaceFuel_.getSpreadRate(SpeedUnits::FeetPerMinute); // Rothermel 1991
