@@ -54,6 +54,7 @@ ENDIF()
 
 SET(SOURCE
     src/behave/behaveGrid.cpp
+    src/behave/gridSpread.cpp
     src/behave/behaveRun.cpp
     src/behave/behaveUnits.cpp
     src/behave/canopy_coefficient_table.cpp
@@ -100,6 +101,7 @@ SET(SOURCE
 
 SET(HEADERS
     src/behave/behaveGrid.h
+    src/behave/gridExecution.h
     src/behave/behaveRun.h
     src/behave/behaveUnits.h
     src/behave/canopy_coefficient_table.h
@@ -112,6 +114,7 @@ SET(HEADERS
     src/behave/ContainResource.h
     src/behave/ContainSim.h
     src/behave/crown.h
+    src/behave/crownCompute.h
     src/behave/crownInputs.h
     src/behave/fireSize.h
     src/behave/fuelModels.h
@@ -132,6 +135,7 @@ SET(HEADERS
     src/behave/spot.h
     src/behave/spotInputs.h
     src/behave/surface.h
+    src/behave/surfaceCompute.h
     src/behave/surfaceFireReactionIntensity.h
     src/behave/surfaceFuelbedIntermediates.h
     src/behave/surfaceInputEnums.h
@@ -159,6 +163,14 @@ IF(BEHAVE_ENABLE_OPENMP)
     ELSE()
         MESSAGE(STATUS "OpenMP C++ target unavailable. Building serial grid only.")
     ENDIF()
+ENDIF()
+
+OPTION(BEHAVE_ENABLE_OPENMP_TARGET "Compile OpenMP target kernels for surface and crown" OFF)
+IF(BEHAVE_ENABLE_OPENMP_TARGET)
+    IF(NOT BEHAVE_ENABLE_OPENMP OR NOT TARGET OpenMP::OpenMP_CXX OR OpenMP_CXX_VERSION VERSION_LESS 4.5)
+        MESSAGE(FATAL_ERROR "OpenMP target requires OpenMP C++ 4.5 or newer and BEHAVE_ENABLE_OPENMP=ON")
+    ENDIF()
+    TARGET_COMPILE_DEFINITIONS(behave_core PRIVATE BEHAVE_OPENMP_TARGET)
 ENDIF()
 
 OPTION(BEHAVE_BUILD_GRID_TESTS "Build grid regression tests" ON)

@@ -50,19 +50,20 @@ int main()
     SurfaceGridOutputs out;
     out.spreadRate = rates.data();
 
-    benchmark("Surface point loop", n, [&] {
+    auto pointLoop = [&] {
         Surface point(fuels);
         for (std::size_t i = 0; i < n; ++i)
         {
             point.initializeMembers();
-            point.updateSurfaceInputs(models[i], .06, .07, .08, .60, .90, FractionUnits::Fraction,
+            point.updateSurfaceInputs(models[i], in.moistureOneHour[i], .07, .08, .60, .90, FractionUnits::Fraction,
                 winds[i], SpeedUnits::MilesPerHour, WindHeightInputMode::TwentyFoot, 0,
                 WindAndSpreadOrientationMode::RelativeToNorth, slopes[i], SlopeUnits::Degrees, 0,
                 0, FractionUnits::Fraction, 0, LengthUnits::Feet, 0, FractionUnits::Fraction);
             point.doSurfaceRunInDirectionOfMaxSpread();
             baseline[i] = point.getSpreadRate(out.spreadRateUnits);
         }
-    });
+    };
+    benchmark("Surface point loop", n, pointLoop);
     benchmark("Surface serial grid", n, [&] { grid.runSurface(shape, in, out); });
     auto verify = [&] {
         for (std::size_t i = 0; i < n; ++i)
@@ -80,6 +81,15 @@ int main()
     {
         benchmark("Surface OpenMP grid (4 threads)", n, [&] {
             grid.runSurface(shape, in, out, {ExecutionBackend::OpenMP, 4});
+        });
+        if (!verify()) return 1;
+    }
+
+    if (BehaveGrid::hasOpenMPTarget())
+    {
+        std::cout << "OpenMP target devices reported: " << BehaveGrid::targetDeviceCount() << '\n';
+        benchmark("Surface OpenMP target (including transfers)", n, [&] {
+            grid.runSurface(shape, in, out, {ExecutionBackend::OpenMPTarget, 4});
         });
         if (!verify()) return 1;
     }
@@ -106,5 +116,66 @@ int main()
             });
             if (!verify()) return 1;
         }
+        if (BehaveGrid::hasOpenMPTarget())
+        {
+            result.finalSpreadRate = rates.data();
+            benchmark("Crown OpenMP target (including transfers)", n, [&] {
+                grid.runCrown(shape, canopy, result, {ExecutionBackend::OpenMPTarget, 4});
+            });
+            if (!verify()) return 1;
+        }
     }
+
+    // Continuously varying one-hour moisture forces a miss on every cell.
+    std::vector<double> moisture(n);
+    for (std::size_t i = 0; i < n; ++i) moisture[i] = .04 + .10 * i / n;
+    in.moistureOneHour = moisture.data();
+    benchmark("Varying moisture point loop", n, pointLoop);
+    benchmark("Varying moisture serial grid", n, [&] { grid.runSurface(shape, in, out); });
+    if (!verify()) return 1;
+    if (BehaveGrid::hasOpenMP())
+    {
+        benchmark("Varying moisture OpenMP grid (4 threads)", n, [&] {
+            grid.runSurface(shape, in, out, {ExecutionBackend::OpenMP, 4});
+        });
+        if (!verify()) return 1;
+    }
+
+    // Additional CPU workloads. Species and resource schedules are shared
+    // across cells, while tree diameters and report rates vary.
+    std::vector<double> diameters(n);
+    for (std::size_t i = 0; i < n; ++i) diameters[i] = 5.0 + (i % 30);
+    MortalityGridInputs mortality;
+    mortality.speciesCode = std::string("PSME");
+    mortality.dbh = diameters.data();
+    mortality.treeHeight = 80;
+    mortality.crownRatio = .5;
+    mortality.flameLengthOrScorchHeight = 40;
+    benchmark("Mortality serial", n, [&] { grid.runMortality(shape, mortality, {rates.data()}); });
+    if (!std::isfinite(rates[0])) return 1;
+
+    SpotGridInputs spot;
+    spot.source = SpotSource::ActiveCrown;
+    spot.treeHeight = 60;
+    spot.windSpeedAtTwentyFeet = 15;
+    spot.flameLength = 20;
+    spot.ridgeToValleyDistance = 1;
+    spot.ridgeToValleyElevation = slopes.data();
+    benchmark("Crown spotting serial", n, [&] { grid.runSpot(shape, spot, {nullptr, rates.data()}); });
+
+    ContainGridResource crew{120, 480, 20};
+    ContainGridInputs contain;
+    contain.resources = &crew;
+    contain.resourceCount = 1;
+    contain.reportSize = 1;
+    contain.reportRate = diameters.data();
+    contain.lengthToWidthRatio = 3;
+    const GridShape small{25, 40};
+    benchmark("Containment (30 repeated rates) serial", small.cellCount(), [&] {
+        grid.runContain(small, contain, {nullptr, rates.data()});
+    });
+    contain.reportRate = 5;
+    benchmark("Uniform containment serial", small.cellCount(), [&] {
+        grid.runContain(small, contain, {nullptr, rates.data()});
+    });
 }

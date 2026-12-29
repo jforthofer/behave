@@ -30,6 +30,7 @@
 ******************************************************************************/
 
 #include "surface.h"
+#include "surfaceCompute.h"
 #include "surfaceTwoFuelModels.h"
 #include "surfaceInputs.h"
 
@@ -125,7 +126,8 @@ void Surface::doSurfaceRunInDirectionOfInterest(double directionOfInterest, Surf
     else // Use only one fuel model
     {
         int fuelModelNumber = surfaceInputs_.getFuelModelNumber();
-        if (isAllFuelLoadZero(fuelModelNumber) || !fuelModels_->isFuelModelDefined(fuelModelNumber))
+        const bool special = getIsUsingPalmettoGallberry() || getIsUsingWesternAspen() || getIsUsingChaparral();
+        if (!special && (!fuelModels_->isFuelModelDefined(fuelModelNumber) || isAllFuelLoadZero(fuelModelNumber)))
         {
             // No fuel to burn, spread rate is zero
             surfaceFire_.skipCalculationForZeroLoad();
@@ -150,9 +152,7 @@ double Surface::calculateFlameLength(double firelineIntensity, FirelineIntensity
     LengthUnits::LengthUnitsEnum flameLengthUnits)
 {
     firelineIntensity = FirelineIntensityUnits::toBaseUnits(firelineIntensity, firelineIntensityUnits);
-    double flameLength = ((firelineIntensity < 1.0e-07)
-        ? (0.0)
-        : (0.45 * pow(firelineIntensity, 0.46)));
+    double flameLength = behave::flameLength(firelineIntensity);
     return LengthUnits::fromBaseUnits(flameLength, flameLengthUnits);
 }
 

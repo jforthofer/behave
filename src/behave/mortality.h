@@ -167,6 +167,8 @@ protected:
     double PonderosaJeffreyPine(double cs);
     double DouglasFir(double cs);
 
+    int currentSpeciesIndex() const;
+    int speciesIndex_ = -1;
     MortalityInputs mortalityInputs_;
     //MortalityOutputs mortalityOutputs_;
 

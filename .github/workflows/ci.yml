@@ -26,3 +26,17 @@ jobs:
         run: |
           make test
           ./build/testGrid
+
+  openmp-target-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3.5.3
+      - name: Build grid tests with OpenMP target support
+        run: |
+          cmake -S . -B ../behave-build/target -DCMAKE_BUILD_TYPE=Release -DBEHAVE_ENABLE_OPENMP_TARGET=ON
+          cmake --build ../behave-build/target --target testGrid --parallel 4
+      - name: Check target kernels on the host
+        env:
+          OMP_TARGET_OFFLOAD: DISABLED
+          OMP_NUM_THREADS: 4
+        run: ../behave-build/target/testGrid

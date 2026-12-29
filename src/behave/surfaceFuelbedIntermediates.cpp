@@ -931,6 +931,9 @@ void SurfaceFuelbedIntermediates::initializeMembers()
 
 double SurfaceFuelbedIntermediates::getFuelbedDepth() const
 {
+    if (surfaceInputs_->getIsUsingWesternAspen() || surfaceInputs_->getIsUsingChaparral()
+        || surfaceInputs_->getIsUsingPalmettoGallberry())
+        return depth_;
     return fuelModels_->getFuelbedDepth(fuelModelNumber_, LengthUnits::Feet);
 }
 

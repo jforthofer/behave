@@ -164,11 +164,8 @@ protected:
     void memberwiseCopyAssignment(const SurfaceFire& rhs);
     void calculateHeatPerUnitArea();
     void calculateWindAdjustmentFactor();
-    void calculateWindFactor();
-    void calculateSlopeFactor();
     void calculateHeatSource();
 
-    void calculateResidenceTime();
     double calculateFirelineIntensity(double forwardSpreadRate,
                                       SpeedUnits::SpeedUnitsEnum speedUnits,
                                       FirelineIntensityUnits::FirelineIntensityUnitsEnum firelineIntensityUnits);
@@ -178,12 +175,6 @@ protected:
                                 LengthUnits::LengthUnitsEnum flameLengthUnits);
     void calculateFlameLengths();
     void calculateScorchHeight();
-    void calculateWindSpeedLimit();
-    void calculateDirectionOfMaxSpread();
-
-    void calculateEffectiveWindSpeed();
-    void applyWindSpeedLimit();
-    double convertDirectionOfSpreadToRelativeToNorth(double directionOfMaxSpreadFromUpslope) const;
 
     // Pointers and references to other objects
     const FuelModels* fuelModels_;
@@ -200,9 +191,6 @@ protected:
     double windSpeedLimit_;
     double phiS_;											// Slope factor, Rothermel 1972, equation 51
     double phiW_;											// Wind factor, Rothermel 1972, equation 47
-    double windB_;											// Rothermel 1972, Equation 49
-    double windC_;											// Rothermel 1972, Equation 48
-    double windE_;											// Rothermel 1972, Equation 50
     double directionOfMaxSpread_;							// Direction of max fire spread in degrees clockwise from upslope
     double noWindNoSlopeSpreadRate_;						// No-wind-no-slope fire spread rate, Rothermel 1972, equation 52
     double noWindSpreadRate_;								// Slope-only fire spread rate, Rothermel 1972, equation 52 with phiW = 0

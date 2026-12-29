@@ -190,14 +190,6 @@ public:
     double getCrownRatio(FractionUnits::FractionUnitsEnum crownRatioUnits) const;
 
 protected:
-    struct CrownModelType
-    {
-        enum CrownModelTypeEnum
-        {
-            rothermel,
-            scott_and_reinhardt
-        };
-    };
     const FuelModels* fuelModels_;
     CrownInputs crownInputs_;
 
@@ -210,48 +202,17 @@ protected:
 
     // Private methods
     void memberwiseCopyAssignment(const Crown& rhs);
-    void calculateCrownFireActiveWindSpeed();
-    void calculateCanopyHeatPerUnitArea();
-    void calculateCrownFireHeatPerUnitArea();
-    void calculateCrownFuelLoad();
-    void calculateCrownFirelineIntensity();
-    void calculateCrownFlameLength();
-    void calculatePassiveCrownFlameLength();
-    void calculateSurfaceFireCriticalSpreadRateScottAndReinhardt();
-    void calculateCrownCriticalFireSpreadRate();
-    void calculateCrownCriticalSurfaceFireIntensity();
-    void calculateCrownCriticalSurfaceFlameLength();
-    void calculateCrownFireTransitionRatio();
-    void calculateCrownFireActiveRatio();
-    void calculateFireTypeRothermel();
-    void calculateFireTypeScottAndReinhardt();
+    void runCrown(bool scott);
     void calculateWindSpeedAtTwentyFeet();
-    void calculateCrowningSurfaceFireRateOfSpread();
-    void calculateCrownFractionBurned();
-    void assignFinalFireBehaviorBasedOnFireType(CrownModelType::CrownModelTypeEnum);
 
     // Member variables
-    FireType::FireTypeEnum fireType_;               // Classification based on corwn fire active and transition ratios
-    double surfaceFireHeatPerUnitArea_;             // Surface fire hpua used for parallel surface runs (Btu/ft^2)
-    double surfaceFirelineIntensity_;               // Surface fireline intensity used for parallel surface runs
-    double surfaceFireSpreadRate_;
-    double surfaceFireFlameLength_;
-    double surfaceFireCriticalSpreadRate_;
-    double crownFuelLoad_;                          // Crown fire fuel load (lb / ft^2)
-    double canopyHeatPerUnitArea_;                  // Canopy heat per unit area (Btu/ft^2)
-    double crownFireHeatPerUnitArea_;               // Crown fire heat per unit area (Btu/ft^2)
+    FireType::FireTypeEnum fireType_;               // Classification based on crown fire active and transition ratios
     double crownFirelineIntensity_;                 // Crown fire fireline intensity (Btu / ft / s)
     double crownFlameLength_;                       // Crown fire flame length (ft)
     double crownFireSpreadRate_;
-    double crownCriticalSurfaceFirelineIntensity_;  // Crown fire's critical surface fire intensity (Btu / ft / s)
-    double crownCriticalFireSpreadRate_;            // Crown fire's critical crown fire spread rate (ft / min)
-    double crownCriticalSurfaceFlameLength_;        // Crown fire's critical surface fire flame length (ft)
-    double crownFireActiveRatio_;                   // Crown fire active ratio
-    double crownFireTransitionRatio_;               // Crown fire transition ratio
     double crownFireLengthToWidthRatio_;            // Crown fire length-to-width ratio
     double crownFireActiveWindSpeed_;               // 20 ft windspeed at which active crowning is possible (ft/min)
     double crownFractionBurned_;
-    double crowningSurfaceFireRos_;                 // Surface fire spread rate at which the active crown fire spread rate is fully achieved (ft/min)
     double windSpeedAtTwentyFeet_;
 
     double finalSpreadRate_;                        // "Actual" spread rate of the fire, depends on fire type
@@ -259,15 +220,6 @@ protected:
     double finalFirelineIntesity_;                  // "Actual" fireline intensity, depends on fire type
     double finalFlameLength_;                       // "Actual" flame length, depends on fire type
 
-    double passiveCrownFireSpreadRate_;
-    double passiveCrownFireHeatPerUnitArea_;
-    double passiveCrownFireLineIntensity_;
-    double passiveCrownFireFlameLength_;
-
-    bool isSurfaceFire_;
-    bool isPassiveCrownFire_;
-    bool isActiveCrownFire_;
-    bool isCrownFire_;
 };
 
 #endif // CROWN_H

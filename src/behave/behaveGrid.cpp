@@ -9,13 +9,54 @@
 #include "safety.h"
 #include "slopeTool.h"
 #include "vaporPressureDeficitCalculator.h"
-#include <initializer_list>
-#include <cmath>
-#include <limits>
-#include <stdexcept>
-#ifdef BEHAVE_HAS_OPENMP
-#include <omp.h>
-#endif
+#include "gridExecution.h"
+#include <unordered_map>
+
+using behave::nonnegative;
+using behave::runGrid;
+
+namespace
+{
+template<class... Fields>
+bool constantFields(const Fields&... fields)
+{
+    for (bool constant : {fields.isConstant()...})
+        if (!constant) return false;
+    return true;
+}
+
+// Scalar-only inputs have one result. Calculate the first active cell and
+// broadcast its outputs, preserving masked cells and categorical status.
+template<class Worker, bool variableWork = false, class Calculate>
+void runModule(GridShape shape, ExecutionOptions options, const unsigned char* mask,
+    CellStatus* statuses, std::initializer_list<double*> outputs, bool uniform,
+    Calculate calculate, ContainAdapterEnums::ContainStatus::ContainStatusEnum* containment = nullptr)
+{
+    const auto count = shape.cellCount();
+    if (!uniform || count <= 1)
+    {
+        runGrid<Worker, variableWork>(shape, options, mask, statuses, outputs, calculate);
+        return;
+    }
+    std::size_t first = 0;
+    while (mask && first < count && !mask[first]) ++first;
+    CellStatus status = CellStatus::Masked;
+    runGrid<Worker>({1, first < count ? 1u : 0u}, options, nullptr, &status, {},
+        [&](Worker& worker, std::size_t) { return calculate(worker, first); });
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    for (auto output : outputs)
+    {
+        if (!output) continue;
+        const double value = status == CellStatus::Success ? output[first] : missing;
+        for (std::size_t i = 0; i < count; ++i) output[i] = mask && !mask[i] ? missing : value;
+    }
+    if (statuses)
+        for (std::size_t i = 0; i < count; ++i) statuses[i] = mask && !mask[i] ? CellStatus::Masked : status;
+    if (containment && status == CellStatus::Success)
+        for (std::size_t i = first + 1; i < count; ++i)
+            if (!mask || mask[i]) containment[i] = containment[first];
+}
+}
 
 std::size_t GridShape::cellCount() const
 {
@@ -24,93 +65,6 @@ std::size_t GridShape::cellCount() const
         throw std::overflow_error("Grid dimensions overflow size_t");
     }
     return rows * columns;
-}
-
-namespace
-{
-bool nonnegative(double x)
-{
-    return std::isfinite(x) && x >= 0;
-}
-
-bool validInputs(const SurfaceGridInputs& in, std::size_t i)
-{
-    return nonnegative(in.moistureOneHour[i]) && nonnegative(in.moistureTenHour[i])
-        && nonnegative(in.moistureHundredHour[i]) && nonnegative(in.moistureLiveHerbaceous[i])
-        && nonnegative(in.moistureLiveWoody[i]) && nonnegative(in.windSpeed[i])
-        && nonnegative(in.windDirection[i]) && in.windDirection[i] <= 360
-        && nonnegative(in.aspect[i]) && in.aspect[i] <= 360
-        && nonnegative(in.slope[i]) && (in.slopeUnits != SlopeUnits::Degrees || in.slope[i] < 90)
-        && nonnegative(in.canopyHeight[i]) && nonnegative(in.canopyCover[i])
-        && FractionUnits::toBaseUnits(in.canopyCover[i], in.coverUnits) <= 1
-        && nonnegative(in.crownRatio[i])
-        && FractionUnits::toBaseUnits(in.crownRatio[i], in.crownRatioUnits) <= 1;
-}
-
-CellStatus checkFuel(const FuelModels& fuels, const SurfaceGridInputs& in, std::size_t i)
-{
-    const int fuel = in.fuelModelNumber[i];
-    if (fuel < 1 || fuel >= FuelConstants::MaxFuelModels ||
-        !fuels.isFuelModelDefined(fuel) || !validInputs(in, i))
-    {
-        return CellStatus::InvalidInput;
-    }
-    return fuels.isAllFuelLoadZero(fuel) ? CellStatus::Nonburnable : CellStatus::Success;
-}
-
-// Construct the module in place once per worker. Several point classes keep
-// pointers to their own members and cannot be safely copied between threads.
-template<class Worker, bool variableWork = false, class Calculate, class... Args>
-void runGrid(GridShape shape, ExecutionOptions options, const unsigned char* mask,
-    CellStatus* statuses, std::initializer_list<double*> outputs,
-    Calculate calculate, const Args&... args)
-{
-    auto runCell = [&](Worker& worker, std::size_t i) {
-        const auto status = mask && !mask[i] ? CellStatus::Masked : calculate(worker, i);
-        if (statuses) statuses[i] = status;
-        if (status != CellStatus::Success)
-        {
-            const double value = status == CellStatus::Nonburnable ? 0.0 :
-                std::numeric_limits<double>::quiet_NaN();
-            for (auto output : outputs)
-            {
-                if (output) output[i] = value;
-            }
-        }
-    };
-    const auto count = shape.cellCount();
-    if (options.numThreads < 0) throw std::invalid_argument("Negative thread count");
-    if (options.backend == ExecutionBackend::OpenMP)
-    {
-#ifdef BEHAVE_HAS_OPENMP
-        if (!count) return;
-        int threads = options.numThreads ? options.numThreads : omp_get_max_threads();
-        if (count < static_cast<std::size_t>(threads)) threads = static_cast<int>(count);
-#pragma omp parallel num_threads(threads)
-        {
-            Worker worker{args...};
-            if (variableWork)
-            {
-#pragma omp for schedule(guided)
-                for (std::size_t i = 0; i < count; ++i) runCell(worker, i);
-            }
-            else
-            {
-#pragma omp for schedule(static)
-                for (std::size_t i = 0; i < count; ++i) runCell(worker, i);
-            }
-        }
-        return;
-#else
-        throw std::runtime_error("Behave was built without OpenMP support");
-#endif
-    }
-    Worker worker{args...};
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        runCell(worker, i);
-    }
-}
 }
 
 bool BehaveGrid::hasOpenMP()
@@ -122,83 +76,31 @@ bool BehaveGrid::hasOpenMP()
 #endif
 }
 
-void BehaveGrid::runSurface(GridShape shape, const SurfaceGridInputs& in,
-    const SurfaceGridOutputs& out, ExecutionOptions options) const
+bool BehaveGrid::hasOpenMPTarget()
 {
-    runGrid<Surface>(shape, options, in.activeMask, out.status,
-        {out.spreadRate, out.flameLength, out.firelineIntensity, out.directionOfMaxSpread},
-        [&](Surface& surface, std::size_t i) {
-            const auto status = checkFuel(fuels_, in, i);
-            if (status != CellStatus::Success) return status;
-            surface.initializeMembers();
-            surface.updateSurfaceInputs(in.fuelModelNumber[i], in.moistureOneHour[i], in.moistureTenHour[i],
-                in.moistureHundredHour[i], in.moistureLiveHerbaceous[i], in.moistureLiveWoody[i],
-                in.moistureUnits, in.windSpeed[i], in.windSpeedUnits, in.windHeight,
-                in.windDirection[i], in.orientation, in.slope[i], in.slopeUnits, in.aspect[i],
-                in.canopyCover[i], in.coverUnits, in.canopyHeight[i], in.canopyHeightUnits,
-                in.crownRatio[i], in.crownRatioUnits);
-            surface.doSurfaceRunInDirectionOfMaxSpread();
-            if (out.spreadRate) out.spreadRate[i] = surface.getSpreadRate(out.spreadRateUnits);
-            if (out.flameLength) out.flameLength[i] = surface.getFlameLength(out.flameLengthUnits);
-            if (out.firelineIntensity) out.firelineIntensity[i] = surface.getFirelineIntensity(out.intensityUnits);
-            if (out.directionOfMaxSpread) out.directionOfMaxSpread[i] = surface.getDirectionOfMaxSpread();
-            return CellStatus::Success;
-        }, fuels_);
+#ifdef BEHAVE_OPENMP_TARGET
+    return true;
+#else
+    return false;
+#endif
 }
 
-void BehaveGrid::runCrown(GridShape shape, const CrownGridInputs& in,
-    const CrownGridOutputs& out, ExecutionOptions options) const
+int BehaveGrid::targetDeviceCount()
 {
-    if (in.windHeight == WindHeightInputMode::DirectMidflame)
-    {
-        throw std::invalid_argument("Crown requires 20-foot or 10-meter wind");
-    }
-    runGrid<Crown>(shape, options, in.activeMask, out.status,
-        {out.finalSpreadRate, out.finalFlameLength, out.finalFirelineIntensity,
-         out.surfaceSpreadRate, out.crownSpreadRate},
-        [&](Crown& crown, std::size_t i) {
-            const auto status = checkFuel(fuels_, in, i);
-            if (status != CellStatus::Success) return status;
-            if (!nonnegative(in.moistureFoliar[i]) || !nonnegative(in.canopyBaseHeight[i])
-                || in.canopyBaseHeight[i] > in.canopyHeight[i]
-                || !std::isfinite(in.canopyBulkDensity[i]) || in.canopyBulkDensity[i] <= 0)
-            {
-                return CellStatus::InvalidInput;
-            }
-            crown.initializeMembers();
-            crown.setWindAdjustmentFactorCalculationMethod(in.windAdjustment);
-            if (in.windAdjustment == WindAdjustmentFactorCalculationMethod::UserInput)
-            {
-                if (!nonnegative(in.windAdjustmentFactor[i]) || in.windAdjustmentFactor[i] > 1)
-                    return CellStatus::InvalidInput;
-                crown.setUserProvidedWindAdjustmentFactor(in.windAdjustmentFactor[i]);
-            }
-            crown.updateCrownInputs(in.fuelModelNumber[i], in.moistureOneHour[i], in.moistureTenHour[i],
-                in.moistureHundredHour[i], in.moistureLiveHerbaceous[i], in.moistureLiveWoody[i],
-                in.moistureFoliar[i], in.moistureUnits, in.windSpeed[i], in.windSpeedUnits, in.windHeight,
-                in.windDirection[i], in.orientation, in.slope[i], in.slopeUnits, in.aspect[i],
-                in.canopyCover[i], in.coverUnits, in.canopyHeight[i], in.canopyBaseHeight[i],
-                in.canopyHeightUnits, in.crownRatio[i], in.crownRatioUnits, in.canopyBulkDensity[i],
-                in.densityUnits);
-            if (in.method == CrownMethod::Rothermel) crown.doCrownRunRothermel();
-            else crown.doCrownRunScottAndReinhardt();
-
-            if (out.finalSpreadRate) out.finalSpreadRate[i] = crown.getFinalSpreadRate(out.spreadRateUnits);
-            if (out.finalFlameLength) out.finalFlameLength[i] = crown.getFinalFlameLength(out.flameLengthUnits);
-            if (out.finalFirelineIntensity)
-                out.finalFirelineIntensity[i] = crown.getFinalFirelineIntesity(out.intensityUnits);
-            if (out.surfaceSpreadRate) out.surfaceSpreadRate[i] = crown.getSurfaceFireSpreadRate(out.spreadRateUnits);
-            if (out.crownSpreadRate) out.crownSpreadRate[i] = crown.getCrownFireSpreadRate(out.spreadRateUnits);
-            if (out.fireType) out.fireType[i] = crown.getFireType();
-            return CellStatus::Success;
-        }, fuels_);
+#ifdef BEHAVE_OPENMP_TARGET
+    return omp_get_num_devices();
+#else
+    return 0;
+#endif
 }
 
 void BehaveGrid::runIgnite(GridShape shape, const IgniteGridInputs& in,
     const IgniteGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<Ignite>(shape, options, in.activeMask, out.status,
-        {out.firebrandProbability, out.fuelTemperature}, [&](Ignite& ignite, std::size_t i) {
+    runModule<Ignite>(shape, options, in.activeMask, out.status,
+        {out.firebrandProbability, out.fuelTemperature},
+        constantFields(in.moistureOneHour, in.airTemperature, in.sunShade),
+        [&](Ignite& ignite, std::size_t i) {
             if (!nonnegative(in.moistureOneHour[i]) || !std::isfinite(in.airTemperature[i])
                 || !nonnegative(in.sunShade[i]) || FractionUnits::toBaseUnits(in.sunShade[i], in.shadeUnits) > 1)
                 return CellStatus::InvalidInput;
@@ -215,8 +117,11 @@ void BehaveGrid::runIgnite(GridShape shape, const IgniteGridInputs& in,
 void BehaveGrid::runSafety(GridShape shape, const SafetyGridInputs& in,
     const SafetyGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<Safety>(shape, options, in.activeMask, out.status,
-        {out.separationDistance, out.zoneRadius, out.zoneArea}, [&](Safety& safety, std::size_t i) {
+    runModule<Safety>(shape, options, in.activeMask, out.status,
+        {out.separationDistance, out.zoneRadius, out.zoneArea},
+        constantFields(in.flameHeight, in.areaPerPerson, in.areaPerEquipment, in.numberOfPersonnel,
+            in.numberOfEquipment),
+        [&](Safety& safety, std::size_t i) {
             if (!nonnegative(in.flameHeight[i]) || !nonnegative(in.areaPerPerson[i])
                 || !nonnegative(in.areaPerEquipment[i]) || in.numberOfPersonnel[i] < 0
                 || in.numberOfEquipment[i] < 0) return CellStatus::InvalidInput;
@@ -233,8 +138,10 @@ void BehaveGrid::runSafety(GridShape shape, const SafetyGridInputs& in,
 void BehaveGrid::runVaporPressure(GridShape shape, const VaporPressureGridInputs& in,
     const VaporPressureGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<VaporPressureDeficitCalculator>(shape, options, in.activeMask, out.status,
-        {out.deficit, out.actual, out.saturated}, [&](VaporPressureDeficitCalculator& vpd, std::size_t i) {
+    runModule<VaporPressureDeficitCalculator>(shape, options, in.activeMask, out.status,
+        {out.deficit, out.actual, out.saturated},
+        constantFields(in.temperature, in.relativeHumidity),
+        [&](VaporPressureDeficitCalculator& vpd, std::size_t i) {
             if (!std::isfinite(in.temperature[i]) || !nonnegative(in.relativeHumidity[i])
                 || FractionUnits::toBaseUnits(in.relativeHumidity[i], in.humidityUnits) > 1)
                 return CellStatus::InvalidInput;
@@ -251,8 +158,11 @@ void BehaveGrid::runVaporPressure(GridShape shape, const VaporPressureGridInputs
 void BehaveGrid::runFineDeadFuelMoisture(GridShape shape, const FineDeadFuelMoistureGridInputs& in,
     const FineDeadFuelMoistureGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<FineDeadFuelMoistureTool>(shape, options, in.activeMask, out.status,
-        {out.moisture, out.reference, out.correction}, [&](FineDeadFuelMoistureTool& tool, std::size_t i) {
+    runModule<FineDeadFuelMoistureTool>(shape, options, in.activeMask, out.status,
+        {out.moisture, out.reference, out.correction},
+        constantFields(in.aspect, in.dryBulb, in.elevation, in.month,
+            in.relativeHumidity, in.shading, in.slope, in.timeOfDay),
+        [&](FineDeadFuelMoistureTool& tool, std::size_t i) {
             auto valid = [](int index, int size) { return index >= 0 && index < size; };
             if (!valid(in.aspect[i], tool.getAspectIndexSize())
                 || !valid(in.dryBulb[i], tool.getDryBulbTemperatureIndexSize())
@@ -274,8 +184,10 @@ void BehaveGrid::runFineDeadFuelMoisture(GridShape shape, const FineDeadFuelMois
 void BehaveGrid::runSlope(GridShape shape, const SlopeGridInputs& in,
     const SlopeGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<SlopeTool>(shape, options, in.activeMask, out.status,
-        {out.slope, out.horizontalDistance, out.elevationChange}, [&](SlopeTool& tool, std::size_t i) {
+    runModule<SlopeTool>(shape, options, in.activeMask, out.status,
+        {out.slope, out.horizontalDistance, out.elevationChange},
+        constantFields(in.mapRepresentativeFraction, in.mapDistance, in.contourInterval, in.numberOfContours),
+        [&](SlopeTool& tool, std::size_t i) {
             if (in.mapRepresentativeFraction[i] <= 0 || !std::isfinite(in.mapDistance[i])
                 || in.mapDistance[i] <= 0 || !nonnegative(in.contourInterval[i])
                 || !nonnegative(in.numberOfContours[i])) return CellStatus::InvalidInput;
@@ -293,7 +205,10 @@ void BehaveGrid::runSlope(GridShape shape, const SlopeGridInputs& in,
 void BehaveGrid::runSpot(GridShape shape, const SpotGridInputs& in,
     const SpotGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<Spot, true>(shape, options, in.activeMask, out.status, {out.flatDistance, out.mountainDistance},
+    runModule<Spot, true>(shape, options, in.activeMask, out.status, {out.flatDistance, out.mountainDistance},
+        constantFields(in.location, in.canopyMode, in.ridgeToValleyDistance, in.ridgeToValleyElevation,
+            in.downwindCoverHeight, in.windSpeedAtTwentyFeet, in.flameLength, in.pileFlameHeight,
+            in.treeHeight, in.dbh, in.torchingTrees, in.species),
         [&](Spot& spot, std::size_t i) {
             const auto location = in.location[i];
             const auto mode = in.canopyMode[i];
@@ -364,7 +279,9 @@ void BehaveGrid::runMortality(GridShape shape, const MortalityGridInputs& in,
         SpeciesMasterTable species;
         Mortality model{species};
     };
-    runGrid<Worker>(shape, options, in.activeMask, out.status, {out.probability},
+    runModule<Worker>(shape, options, in.activeMask, out.status, {out.probability},
+        constantFields(in.speciesCode, in.equation, in.dbh, in.treeHeight,
+            in.crownRatio, in.boleCharHeight, in.flameLengthOrScorchHeight, in.severity),
         [&](Worker& worker, std::size_t i) {
             const auto equation = in.equation[i];
             const auto code = in.speciesCode[i];
@@ -372,9 +289,12 @@ void BehaveGrid::runMortality(GridShape shape, const MortalityGridInputs& in,
                 (equation != EquationType::crown_scorch && equation != EquationType::bole_char))
                 return CellStatus::InvalidInput;
             auto& model = worker.model;
-            if (!model.updateInputsForSpeciesCodeAndEquationType(code, equation))
-                return CellStatus::InvalidInput;
-            model.setSpeciesCode(code);
+            if (model.getSpeciesCode() != code || model.getEquationType() != equation)
+            {
+                if (!model.updateInputsForSpeciesCodeAndEquationType(code, equation))
+                    return CellStatus::InvalidInput;
+                model.setSpeciesCode(code);
+            }
             model.setDBH(in.dbh[i], in.dbhUnits);
             if (equation == EquationType::crown_scorch)
             {
@@ -408,23 +328,58 @@ void BehaveGrid::runContain(GridShape shape, const ContainGridInputs& in,
 {
     if (!in.resources || !in.resourceCount)
         throw std::invalid_argument("Containment requires at least one resource");
-    runGrid<ContainAdapter, true>(shape, options, in.activeMask, out.status,
+    bool fixedResources = true;
+    for (std::size_t j = 0; j < in.resourceCount; ++j)
+    {
+        const auto& r = in.resources[j];
+        if (!constantFields(r.arrival, r.duration, r.productionRate, r.baseCost, r.hourlyCost))
+        {
+            fixedResources = false;
+            break;
+        }
+    }
+    const bool fixedExceptRate = fixedResources && constantFields(in.reportSize, in.attackDistance,
+        in.lengthToWidthRatio, in.fireStartMinutes);
+    struct Crew : ContainAdapter
+    {
+        bool loaded = false;
+        std::unordered_map<double, std::size_t> completedRates;
+    };
+    runModule<Crew, true>(shape, options, in.activeMask, out.status,
         {out.finalCost, out.fireLineLength, out.fireSize, out.timeSinceReport},
-        [&](ContainAdapter& model, std::size_t i) {
+        fixedExceptRate && in.reportRate.isConstant(),
+        [&](Crew& model, std::size_t i) {
             if (!nonnegative(in.reportSize[i]) || in.reportSize[i] == 0 || !nonnegative(in.reportRate[i])
                 || !nonnegative(in.attackDistance[i]) || !std::isfinite(in.lengthToWidthRatio[i])
                 || in.lengthToWidthRatio[i] < 1 || in.fireStartMinutes[i] < 0 || in.fireStartMinutes[i] >= 1440)
                 return CellStatus::InvalidInput;
-            model.removeAllResources();
-            for (std::size_t j = 0; j < in.resourceCount; ++j)
+            // Reuse only exact rates computed by this worker in the current call.
+            if (fixedExceptRate)
             {
-                const auto& r = in.resources[j];
-                if (!nonnegative(r.arrival[i]) || !nonnegative(r.duration[i]) || r.duration[i] == 0
-                    || !nonnegative(r.productionRate[i]) || r.productionRate[i] == 0
-                    || !nonnegative(r.baseCost[i]) || !nonnegative(r.hourlyCost[i]))
-                    return CellStatus::InvalidInput;
-                model.addResource(r.arrival[i], r.duration[i], in.resourceTimeUnits, r.productionRate[i],
-                    in.speedUnits, "", r.baseCost[i], r.hourlyCost[i]);
+                const auto found = model.completedRates.find(in.reportRate[i]);
+                if (found != model.completedRates.end())
+                {
+                    const auto previous = found->second;
+                    for (auto buffer : {out.finalCost, out.fireLineLength, out.fireSize, out.timeSinceReport})
+                        if (buffer) buffer[i] = buffer[previous];
+                    if (out.containmentStatus) out.containmentStatus[i] = out.containmentStatus[previous];
+                    return CellStatus::Success;
+                }
+            }
+            if (!fixedResources || !model.loaded)
+            {
+                model.removeAllResources();
+                for (std::size_t j = 0; j < in.resourceCount; ++j)
+                {
+                    const auto& r = in.resources[j];
+                    if (!nonnegative(r.arrival[i]) || !nonnegative(r.duration[i]) || r.duration[i] == 0
+                        || !nonnegative(r.productionRate[i]) || r.productionRate[i] == 0
+                        || !nonnegative(r.baseCost[i]) || !nonnegative(r.hourlyCost[i]))
+                        return CellStatus::InvalidInput;
+                    model.addResource(r.arrival[i], r.duration[i], in.resourceTimeUnits, r.productionRate[i],
+                        in.speedUnits, "", r.baseCost[i], r.hourlyCost[i]);
+                }
+                model.loaded = true;
             }
             model.setReportRate(in.reportRate[i], in.speedUnits);
             model.setReportSize(in.reportSize[i], in.areaUnits);
@@ -433,20 +388,23 @@ void BehaveGrid::runContain(GridShape shape, const ContainGridInputs& in,
             model.setFireStartTime(in.fireStartMinutes[i]);
             model.setTactic(in.tactic);
             model.doContainRun();
+            if (fixedExceptRate && model.completedRates.size() < 256)
+                model.completedRates.emplace(in.reportRate[i], i);
             if (out.finalCost) out.finalCost[i] = model.getFinalCost();
             if (out.fireLineLength) out.fireLineLength[i] = model.getFinalFireLineLength(out.lengthUnits);
             if (out.fireSize) out.fireSize[i] = model.getFinalFireSize(out.areaUnits);
             if (out.timeSinceReport) out.timeSinceReport[i] = model.getFinalTimeSinceReport(out.timeUnits);
             if (out.containmentStatus) out.containmentStatus[i] = model.getContainmentStatus();
             return CellStatus::Success;
-        });
+        }, out.containmentStatus);
 }
 
 void BehaveGrid::runFireSize(GridShape shape, const FireSizeGridInputs& in,
     const FireSizeGridOutputs& out, ExecutionOptions options) const
 {
-    runGrid<FireSize>(shape, options, in.activeMask, out.status,
+    runModule<FireSize>(shape, options, in.activeMask, out.status,
         {out.length, out.width, out.perimeter, out.area, out.lengthToWidthRatio},
+        constantFields(in.effectiveWindSpeed, in.forwardSpreadRate, in.elapsedTime),
         [&](FireSize& size, std::size_t i) {
             const auto time = in.elapsedTime[i];
             if (!nonnegative(in.effectiveWindSpeed[i]) || !nonnegative(in.forwardSpreadRate[i])

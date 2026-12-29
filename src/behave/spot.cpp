@@ -80,6 +80,7 @@ void Spot::memberwiseCopyAssignment(const Spot& rhs)
     mountainDistanceFromBurningPile_ = rhs.mountainDistanceFromBurningPile_;
     mountainDistanceFromSurfaceFire_ = rhs.mountainDistanceFromBurningPile_;
     mountainDistanceFromTorchingTrees_ = rhs.mountainDistanceFromBurningPile_;
+    lastCrown_ = rhs.lastCrown_;
     flatDistanceFromActiveCrown_ = rhs.flatDistanceFromActiveCrown_;
     mountainDistanceFromActiveCrown_ = rhs.mountainDistanceFromActiveCrown_;
 }
@@ -150,6 +151,7 @@ void Spot::initializeMembers()
     firebrandHeightFromBurningPile_ = 0.0;
     firebrandHeightFromSurfaceFire_ = 0.0;
     firebrandHeightFromTorchingTrees_ = 0.0;
+    lastCrown_.wind = -1;
     flatDistanceFromActiveCrown_ = 0.0;
     mountainDistanceFromActiveCrown_ = 0.0;
     flatDistanceFromBurningPile_ = 0.0;
@@ -302,13 +304,17 @@ void Spot::calculateSpottingDistanceFromActiveCrown() {
       firelineIntensity = byramFirelineIntensity(flameLength);
     }
 
-    double windSpeed = spotInputs_.getWindSpeedAtTwentyFeet(SpeedUnits::KilometersPerHour);;
-    double windHeight = 6.096; //20ft in meters
-    double emberDiamMm = 0.5;
-
-    CrownFirebrandProcessor processor(treeHeight, firelineIntensity, windSpeed, windHeight, emberDiamMm);
-    double flatDistM = processor.getFirebrandDistance();
-    flatDistanceFromActiveCrown_ = LengthUnits::toBaseUnits(flatDistM, LengthUnits::Meters);
+    double windSpeed = spotInputs_.getWindSpeedAtTwentyFeet(SpeedUnits::KilometersPerHour);
+    // Terrain affects only the mountain correction below.
+    if (treeHeight != lastCrown_.height || firelineIntensity != lastCrown_.intensity ||
+        windSpeed != lastCrown_.wind)
+    {
+        const double windHeight = 6.096; // 20 ft in meters
+        const double emberDiamMm = 0.5;
+        CrownFirebrandProcessor processor(treeHeight, firelineIntensity, windSpeed, windHeight, emberDiamMm);
+        flatDistanceFromActiveCrown_ = LengthUnits::toBaseUnits(processor.getFirebrandDistance(), LengthUnits::Meters);
+        lastCrown_ = {treeHeight, firelineIntensity, windSpeed};
+    }
 
     double flatDistMi = LengthUnits::fromBaseUnits(flatDistanceFromActiveCrown_, LengthUnits::Miles);
     double mountainDistanceFromActiveCrownMi = spotDistanceMountainTerrain(flatDistMi,

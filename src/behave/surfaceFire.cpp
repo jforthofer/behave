@@ -34,6 +34,7 @@
 #include <cmath>
 
 #include "surfaceFire.h"
+#include "surfaceCompute.h"
 #include "surfaceFuelbedIntermediates.h"
 #include "surfaceInputs.h"
 #include "windAdjustmentFactor.h"
@@ -81,9 +82,6 @@ void SurfaceFire::initializeMembers()
     windSpeedLimit_ = 0.0;
     phiS_ = 0.0;
     phiW_ = 0.0;
-    windB_ = 0.0;
-    windC_ = 0.0;
-    windE_ = 0.0;
     directionOfInterest_ = 0.0;
     directionOfMaxSpread_ = 0.0;
     noWindNoSlopeSpreadRate_ = 0.0;
@@ -128,9 +126,6 @@ void SurfaceFire::memberwiseCopyAssignment(const SurfaceFire& rhs)
     windSpeedLimit_ = rhs.windSpeedLimit_;
     phiS_ = rhs.phiS_;
     phiW_ = rhs.phiW_;
-    windB_ = rhs.windB_;
-    windC_ = rhs.windC_;
-    windE_ = rhs.windE_;
 
     directionOfMaxSpread_ = rhs.directionOfMaxSpread_;
     noWindNoSlopeSpreadRate_ = rhs.noWindNoSlopeSpreadRate_;
@@ -163,26 +158,16 @@ void SurfaceFire::memberwiseCopyAssignment(const SurfaceFire& rhs)
 
 double SurfaceFire::calculateNoWindNoSlopeSpreadRate(double reactionIntensity, double propagatingFlux, double heatSink)
 {
-    noWindNoSlopeSpreadRate_ = (heatSink < 1.0e-07)
-        ? (0.0)
-        : (reactionIntensity * propagatingFlux / heatSink);
+    noWindNoSlopeSpreadRate_ = behave::baseSpreadRate(reactionIntensity, propagatingFlux, heatSink);
     return noWindNoSlopeSpreadRate_;
-}
-
-void SurfaceFire::calculateResidenceTime()
-{
-    double sigma = surfaceFuelbedIntermediates_.getSigma();
-    residenceTime_ = ((sigma < 1.0e-07)
-        ? (0.0)
-        : (384. / sigma));
 }
 
 double SurfaceFire::calculateFirelineIntensity(double spreadRate,
                                                SpeedUnits::SpeedUnitsEnum speedUnits,
                                                FirelineIntensityUnits::FirelineIntensityUnitsEnum firelineIntensityUnits)
 {
-    double secondsPerMinute = 60.0; // for converting feet per minute to feet per second
-    double firelineIntensity = SpeedUnits::toBaseUnits(spreadRate, speedUnits) * reactionIntensity_ * (residenceTime_ / secondsPerMinute);
+    const double firelineIntensity = behave::firelineIntensity(
+        SpeedUnits::toBaseUnits(spreadRate, speedUnits), reactionIntensity_, residenceTime_);
     return FirelineIntensityUnits::fromBaseUnits(firelineIntensity, firelineIntensityUnits);
 }
 
@@ -217,10 +202,7 @@ double SurfaceFire::calculateFlameLength(double firelineIntensity,
     firelineIntensity = FirelineIntensityUnits::toBaseUnits(firelineIntensity, firelineIntensityUnits);
 
 
-    // Byram 1959, Albini 1976
-    double flameLength = ((firelineIntensity < 1.0e-07)
-                          ? (0.0)
-                          : (0.45 * pow(firelineIntensity, 0.46)));
+    double flameLength = behave::flameLength(firelineIntensity);
     return LengthUnits::fromBaseUnits(flameLength, flameLengthUnits);
 }
 
@@ -263,40 +245,24 @@ double SurfaceFire::calculateForwardSpreadRate(int fuelModelNumber, bool hasDire
     // Calculate fuelbed intermediates
     surfaceFuelbedIntermediates_.calculateFuelbedIntermediates(fuelModelNumber);
 
-    // Get needed fuelbed intermediates
-    double propagatingFlux = surfaceFuelbedIntermediates_.getPropagatingFlux();
-    double heatSink = surfaceFuelbedIntermediates_.getHeatSink();
     reactionIntensity_ = surfaceFireReactionIntensity_.calculateReactionIntensity();
-
-    // Calculate Wind and Slope Factors
+    const auto fuel = behave::prepareFuel(surfaceFuelbedIntermediates_, reactionIntensity_);
     calculateMidflameWindSpeed();
-    calculateWindFactor();
-    calculateSlopeFactor();
-
-    // No-wind no-slope spread rate and parameters
-    noWindNoSlopeSpreadRate_ = calculateNoWindNoSlopeSpreadRate(reactionIntensity_, propagatingFlux, heatSink);
-    forwardSpreadRate_ = noWindNoSlopeSpreadRate_;
-
-    // Slope and wind adjusted spread rate
-    calculateWindSpeedLimit();
-
-    forwardSpreadRate_ = noWindNoSlopeSpreadRate_ * (1.0 + phiW_ + phiS_);
-
-    // Spread rates with only one of wind or slope applied
-    noWindSpreadRate_ = noWindNoSlopeSpreadRate_ * (1.0 + phiS_);
-    noSlopeSpreadRate_ = noWindNoSlopeSpreadRate_ * (1.0 + phiW_);
-
-    // Calculate spread rate in optimal direction.
-    calculateDirectionOfMaxSpread();
-    calculateEffectiveWindSpeed();
-    // maximum windspeed effect on ros
-    if (isWindLimitEnabled_ == true && effectiveWindSpeed_ > windSpeedLimit_)
-    {
-        applyWindSpeedLimit();
-    }
-
-    effectiveWindSpeed_ = SpeedUnits::fromBaseUnits(effectiveWindSpeed_, SpeedUnits::FeetPerMinute);
-    calculateResidenceTime();
+    const behave::SpreadInputs inputs{midflameWindSpeed_, surfaceInputs_->getWindDirection(),
+        surfaceInputs_->getSlope(SlopeUnits::Degrees), surfaceInputs_->getAspect(),
+        surfaceInputs_->getWindAndSpreadOrientationMode() == WindAndSpreadOrientationMode::RelativeToNorth};
+    const auto result = behave::spread(fuel, inputs, isWindLimitEnabled_, true, true);
+    phiS_ = result.slopeFactor;
+    phiW_ = result.windFactor;
+    noWindNoSlopeSpreadRate_ = fuel.baseRate;
+    noWindSpreadRate_ = fuel.baseRate * (1.0 + phiS_);
+    noSlopeSpreadRate_ = result.windOnlyRate;
+    forwardSpreadRate_ = result.rate;
+    directionOfMaxSpread_ = result.direction;
+    effectiveWindSpeed_ = result.effectiveWind;
+    windSpeedLimit_ = result.windLimit;
+    isWindLimitExceeded_ = result.limited;
+    residenceTime_ = fuel.residenceTime;
 
     // Calculate fire ellipse and related properties
     size_->calculateFireBasicDimensions(false, effectiveWindSpeed_, SpeedUnits::FeetPerMinute, forwardSpreadRate_, SpeedUnits::FeetPerMinute);
@@ -340,174 +306,13 @@ double SurfaceFire::calculateForwardSpreadRate(int fuelModelNumber, bool hasDire
 
 double SurfaceFire::calculateSpreadRateAtVector(double directionOfInterest, SurfaceFireSpreadDirectionMode::SurfaceFireSpreadDirectionModeEnum directionMode)
 {
-    // Constrain direction of interest to range of [0, 359] degrees
-    while(directionOfInterest < 0.0)
-    {
-        directionOfInterest += 360.0;
-    }
-    while(directionOfInterest >= 360.0)
-    {
-        directionOfInterest -= 360.0;
-    }
-
-    double rosVector = forwardSpreadRate_;
-    double eccentricity_ = size_->getEccentricity();
-    if (forwardSpreadRate_) // if forward spread rate is not zero
-    {
-        // Calculate the fire spread rate in this azimuth
-        // if it deviates more than a tenth degree from the maximum azimuth
-
-        // Calcualte beta: the angle between the direction of max spread and the direction of interest
-        double beta = fabs(directionOfMaxSpread_ - directionOfInterest);
-
-        // Calculate the fire spread rate in this azimuth
-        // if it deviates more than a tenth degree from the maximum azimuth
-        if (beta > 180.0)
-        {
-            beta = (360.0 - beta);
-        }
-
-        double radians = beta * M_PI / 180.0;
-
-        // Equation for spread rate at angle psi along elliptical perimeter,  Catchpole et al. (1982)
-        // L = forwardSpreadDistance + backingSpreadDistance
-        // f = L/2
-        // g = forwardSpreadDistance – f
-        // h = flankingSpreadDistance
-        // Rpsi = (g * cos(psi)) + sqrt((f^2 * cos^2(psi)) + (h^2 sin^2(psi)))
-        double L = forwardSpreadRate_ + backingSpreadRate_;
-        double f = L / 2.0;
-        double g = forwardSpreadRate_ - f;
-        double h = size_->getFlankingSpreadRate(SpeedUnits::FeetPerMinute);
-        double cosBeta = cos(radians);
-        double sinBeta = sin(radians);
-
-        // rosVector perpendicular to perimeter at angle beta used to calculate fireline intensity and flame length
-        rosVector = (g * cos(radians)) + sqrt((f * f * cosBeta * cosBeta) + (h * h * sinBeta * sinBeta));
-
-        if (directionMode == SurfaceFireSpreadDirectionMode::FromIgnitionPoint)
-        {
-            rosVector = forwardSpreadRate_ * (1.0 - eccentricity_) / (1.0 - eccentricity_ * cos(radians));
-        }
-    }
-    return rosVector;
-}
-
-void SurfaceFire::applyWindSpeedLimit()
-{
-    isWindLimitExceeded_ = true;
-    effectiveWindSpeed_ = windSpeedLimit_;
-
-    double relativePackingRatio = surfaceFuelbedIntermediates_.getRelativePackingRatio();
-    double phiEffectiveWind = windC_ * pow(windSpeedLimit_, windB_) * pow(relativePackingRatio, -windE_);
-    forwardSpreadRate_ = noWindNoSlopeSpreadRate_ * (1 + phiEffectiveWind);
-
-    // Cap the wind-only spread rate at the wind speed limit
-    noSlopeSpreadRate_ = noWindNoSlopeSpreadRate_ * (1.0 + std::min(phiW_, phiEffectiveWind));
-}
-
-void SurfaceFire::calculateEffectiveWindSpeed()
-{
-    double phiEffectiveWind = forwardSpreadRate_ / noWindNoSlopeSpreadRate_ - 1.0;
-    double relativePackingRatio = surfaceFuelbedIntermediates_.getRelativePackingRatio();
-    effectiveWindSpeed_ = pow(((phiEffectiveWind * pow(relativePackingRatio, windE_)) / windC_), 1.0 / windB_);
-}
-
-void SurfaceFire::calculateDirectionOfMaxSpread()
-{
-    //Calculate directional components (direction is clockwise from upslope)
-    double correctedWindDirection = surfaceInputs_->getWindDirection();
-
-    WindAndSpreadOrientationMode::WindAndSpreadOrientationModeEnum windAndSpreadOrientation = surfaceInputs_->getWindAndSpreadOrientationMode();
-    if (windAndSpreadOrientation == WindAndSpreadOrientationMode::RelativeToNorth)
-    {
-        double aspect = surfaceInputs_->getAspect();
-        correctedWindDirection -= aspect;
-    }
-
-    double windDirRadians = correctedWindDirection * M_PI / 180.0;
-
-    // Calculate wind and slope rate
-    double slopeRate = noWindNoSlopeSpreadRate_ * phiS_;
-    double windRate = noWindNoSlopeSpreadRate_ * phiW_;
-
-    // Calculate coordinate components
-    double x = slopeRate + (windRate * cos(windDirRadians));
-    double y = windRate * sin(windDirRadians);
-    double rateVector = sqrt((x * x) + (y * y));
-
-    // Apply wind and slope rate to spread rate
-    forwardSpreadRate_ = noWindNoSlopeSpreadRate_ + rateVector;
-
-    // Calculate azimuth
-    double azimuth = 0.0;
-    azimuth = atan2(y, x);
-
-    // Recalculate azimuth in degrees
-    azimuth *= 180.0 / M_PI;
-
-    // If angle is negative, add 360 degrees
-    if (azimuth < -1.0e-20)
-    {
-        azimuth += 360.0;
-    }
-
-    // Undocumented hack from BehavePlus code
-    if (fabs(azimuth) < 0.5)
-    {
-        azimuth = 0.0;
-    }
-
-    // Convert azimuth to be relative to North if necessary
-    if (windAndSpreadOrientation == WindAndSpreadOrientationMode::RelativeToNorth)
-    {
-        azimuth = convertDirectionOfSpreadToRelativeToNorth(azimuth);
-        while (azimuth >= 360.0)
-        {
-            azimuth -= 360.0;
-        }
-    }
-
-    // Azimuth is the direction of maximum spread
-    directionOfMaxSpread_ = azimuth;
+    return behave::directionalRate(forwardSpreadRate_, directionOfMaxSpread_, *size_,
+        directionOfInterest, directionMode);
 }
 
 void SurfaceFire::calculateHeatPerUnitArea()
 {
     heatPerUnitArea_ = reactionIntensity_ * residenceTime_;
-}
-
-void  SurfaceFire::calculateWindSpeedLimit()
-{
-    windSpeedLimit_ = 0.9 * reactionIntensity_;
-    if (phiS_ > 0.0)
-    {
-        if (phiS_ > windSpeedLimit_)
-        {
-            // Enforce wind speed limit
-            phiS_ = windSpeedLimit_;
-        }
-    }
-}
-
-void SurfaceFire::calculateWindFactor()
-{
-    double sigma = surfaceFuelbedIntermediates_.getSigma();
-    double relativePackingRatio = surfaceFuelbedIntermediates_.getRelativePackingRatio();
-
-    windC_ = 7.47 * exp(-0.133 * pow(sigma, 0.55));
-    windB_ = 0.02526 * pow(sigma, 0.54);
-    windE_ = 0.715 * exp(-0.000359*sigma);
-
-    // midflameWindSpeed is in ft/min
-    if (midflameWindSpeed_ < 1.0e-07)
-    {
-        phiW_ = 0.0;
-    }
-    else
-    {
-        phiW_ = pow(midflameWindSpeed_, windB_) * windC_ * pow(relativePackingRatio, -windE_);
-    }
 }
 
 void SurfaceFire::calculateWindAdjustmentFactor()
@@ -562,15 +367,6 @@ void SurfaceFire::calculateMidflameWindSpeed()
     }
 }
 
-void SurfaceFire::calculateSlopeFactor()
-{
-    double packingRatio = surfaceFuelbedIntermediates_.getPackingRatio();
-    // Slope factor
-    double slope = surfaceInputs_->getSlope(SlopeUnits::Degrees);
-    double slopex = tan((double)slope / 180.0 * M_PI); // convert from degrees to tan
-    phiS_ = 5.275 * pow(packingRatio, -0.3) * (slopex * slopex);
-}
-
 void SurfaceFire::calculateHeatSource()
 {
     double propagatingFlux = surfaceFuelbedIntermediates_.getPropagatingFlux();
@@ -612,14 +408,6 @@ double SurfaceFire::getDirectionOfMaxSpread() const
 double SurfaceFire::getEffectiveWindSpeed() const
 {
     return effectiveWindSpeed_;
-}
-
-double SurfaceFire::convertDirectionOfSpreadToRelativeToNorth(double directionOfMaxSpreadFromUpslope) const
-{
-    double dirMaxSpreadRelativeToNorth = directionOfMaxSpreadFromUpslope;
-    double aspect = surfaceInputs_->getAspect();
-    dirMaxSpreadRelativeToNorth += aspect + 180.0; // spread direction is now relative to north
-    return dirMaxSpreadRelativeToNorth;
 }
 
 double SurfaceFire::getFirelineIntensity() const

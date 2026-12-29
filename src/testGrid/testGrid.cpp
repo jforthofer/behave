@@ -24,6 +24,125 @@ void checkNear(double actual, double expected, const char* message)
     check(std::abs(actual - expected) < 1e-6, message);
 }
 
+void testExtendedSurface(const FuelModels& fuels, const BehaveGrid& grid, ExecutionOptions options)
+{
+    using Fuel = SurfaceFuelType;
+    using Mode = ChaparralFuelLoadInputMode;
+    const Fuel types[] = {Fuel::Standard, Fuel::WesternAspen, Fuel::PalmettoGallberry, Fuel::Chaparral,
+        Fuel::Chaparral, Fuel::TwoFuel, Fuel::WesternAspen, Fuel::Standard};
+    const Mode::ChaparralFuelInputLoadModeEnum modes[] = { {}, {}, {}, Mode::DirectFuelLoad,
+        Mode::FuelLoadFromDepthAndChaparralType, {}, {}, {} };
+    const int models[] = {3, 3, 3, 3, 3, 3, 6, 3};
+    const unsigned char mask[] = {1, 1, 1, 1, 1, 1, 1, 0};
+    const double bearings[] = {90, 450, -90, 180, 60, 90, 90, 90};
+    SurfaceGridInputs in;
+    in.activeMask = mask;
+    in.fuelType = types;
+    in.fuelModelNumber = 124;
+    in.moistureUnits = FractionUnits::Percent;
+    in.moistureOneHour = 6;
+    in.moistureTenHour = 7;
+    in.moistureHundredHour = 8;
+    in.moistureLiveHerbaceous = 60;
+    in.moistureLiveWoody = 90;
+    in.windSpeed = 5;
+    in.orientation = WindAndSpreadOrientationMode::RelativeToUpslope;
+    in.slope = 30;
+    in.slopeUnits = SlopeUnits::Percent;
+    in.canopyCover = 0.5;
+    in.canopyHeight = 30;
+    in.crownRatio = 0.5;
+    in.directionOfInterest = bearings;
+    in.aspen = {models, 0.5, 10, AspenFireSeverity::Low};
+    in.palmetto = {10, 4, 0.5, 50};
+    in.chaparral = {modes, ChaparralFuelType::Chamise, 2, 0.25, 0.333};
+    in.twoFuel = {1, 0.5};
+    double rate[8], vector[8], intensity[8], flame[8], mortality[8];
+    CellStatus status[8];
+    SurfaceGridOutputs out;
+    out.status = status;
+    out.spreadRate = rate;
+    out.directionalSpreadRate = vector;
+    out.directionalFirelineIntensity = intensity;
+    out.directionalFlameLength = flame;
+    out.aspenMortality = mortality;
+    const auto ft = LengthUnits::Feet;
+    const auto fraction = FractionUnits::Fraction;
+    for (auto mode : {SurfaceFireSpreadDirectionMode::FromPerimeter, SurfaceFireSpreadDirectionMode::FromIgnitionPoint})
+    {
+        in.directionMode = mode;
+        grid.runSurface({2, 4}, in, out, options);
+        check(status[6] == CellStatus::InvalidInput && std::isnan(vector[6]), "invalid aspen model");
+        check(status[7] == CellStatus::Masked && std::isnan(rate[7]), "masked directional cell");
+        for (int i = 0; i < 5; ++i)
+        {
+            Surface point(fuels);
+            point.updateSurfaceInputs(i == 0 ? 124 : 0, 6, 7, 8, 60, 90, in.moistureUnits, 5,
+                in.windSpeedUnits, in.windHeight, 0, in.orientation, 30, in.slopeUnits, 0, 0.5, fraction,
+                30, ft, 0.5, fraction);
+            if (i == 1)
+            {
+                point.setIsUsingWesternAspen(true);
+                point.setAspenFuelModelNumber(3);
+                point.setAspenCuringLevel(0.5, fraction);
+                point.setAspenDBH(10, LengthUnits::Inches);
+                point.setAspenFireSeverity(AspenFireSeverity::Low);
+            }
+            if (i == 2)
+            {
+                point.setIsUsingPalmettoGallberry(true);
+                point.setAgeOfRough(10);
+                point.setHeightOfUnderstory(4, ft);
+                point.setPalmettoCoverage(0.5, fraction);
+                point.setOverstoryBasalArea(50, in.palmetto.basalAreaUnits);
+            }
+            if (i >= 3)
+            {
+                point.setIsUsingChaparral(true);
+                point.setChaparralFuelBedDepth(2, ft);
+                point.setChaparralFuelDeadLoadFraction(0.25);
+                point.setChaparralFuelLoadInputMode(modes[i]);
+                point.setChaparralFuelType(i == 3 ? ChaparralFuelType::NotSet : ChaparralFuelType::Chamise);
+                if (i == 3) point.setChaparralTotalFuelLoad(0.333, in.chaparral.loadUnits);
+            }
+            point.doSurfaceRunInDirectionOfInterest(bearings[i], mode);
+            check(status[i] == CellStatus::Success && rate[i] > 0, "specialized fuel status");
+            checkNear(rate[i], point.getSpreadRate(out.spreadRateUnits), "mixed maximum");
+            checkNear(vector[i], point.getSpreadRateInDirectionOfInterest(out.spreadRateUnits), "mixed direction");
+            checkNear(intensity[i], point.getFirelineIntensityInDirectionOfInterest(out.intensityUnits), "mixed intensity");
+            checkNear(flame[i], point.getFlameLengthInDirectionOfInterest(ft), "mixed flame");
+            if (i == 1) checkNear(mortality[i], point.getAspenMortality(fraction), "aspen mortality");
+            else check(std::isnan(mortality[i]), "non-aspen mortality");
+        }
+        for (auto method : {TwoFuelModelsMethod::Arithmetic, TwoFuelModelsMethod::Harmonic, TwoFuelModelsMethod::TwoDimensional})
+        {
+            in.twoFuel.method = method;
+            grid.runSurface({2, 4}, in, out, options);
+            Surface point(fuels);
+            point.updateSurfaceInputsForTwoFuelModels(124, 1, 6, 7, 8, 60, 90, in.moistureUnits, 5,
+                in.windSpeedUnits, in.windHeight, 0, in.orientation, 0.5, fraction, method,
+                30, in.slopeUnits, 0, 0.5, fraction, 30, ft, 0.5, fraction);
+            point.doSurfaceRunInDirectionOfMaxSpread();
+            checkNear(rate[5], point.getSpreadRate(out.spreadRateUnits), "two fuel maximum");
+            point.doSurfaceRunInDirectionOfInterest(90, mode);
+            checkNear(vector[5], point.getSpreadRate(out.spreadRateUnits), "two fuel direction");
+        }
+    }
+    in.canopyCover = 0;
+    in.windSpeed = 0;
+    SurfaceGridOutputs maximum;
+    maximum.spreadRate = rate;
+    grid.runSurface({2, 4}, in, maximum, options);
+    const double calm = rate[1];
+    in.windSpeed = 15;
+    grid.runSurface({2, 4}, in, maximum, options);
+    check(rate[1] > calm, "unsheltered aspen wind adjustment");
+    in.twoFuel.firstFuelCoverage = 1.0;
+    grid.runSurface({2, 4}, in, out, options);
+    checkNear(rate[5], rate[0], "full first fuel coverage");
+    checkNear(vector[5], vector[0], "full coverage directional spread");
+}
+
 void testCrown(const FuelModels& fuels, const BehaveGrid& grid, ExecutionOptions options)
 {
     // First cell mirrors the Scott and Reinhardt regression in testBehave.
@@ -272,6 +391,22 @@ void testSpot(const BehaveGrid& grid, ExecutionOptions options)
             checkNear(mountain[i], expectedMountain, "mountain spotting");
         }
     }
+    const double elevations[] = {100, 500, 500, 800};
+    const double heights[] = {60, 60, 75, 75};
+    in.treeHeight = heights;
+    in.windSpeedAtTwentyFeet = 15;
+    in.ridgeToValleyElevation = elevations;
+    grid.runSpot({2, 2}, in, {flat, mountain, status}, options);
+    for (int i = 0; i < 4; ++i)
+    {
+        Spot point;
+        point.updateSpotInputsForActiveCrownFire(in.location[i], 1, LengthUnits::Miles, elevations[i],
+            LengthUnits::Feet, heights[i], LengthUnits::Feet, in.canopyMode[i], 15, SpeedUnits::MilesPerHour,
+            20, LengthUnits::Feet);
+        point.calculateSpottingDistanceFromActiveCrown();
+        checkNear(mountain[i], point.getMaxMountainousTerrainSpottingDistanceFromActiveCrown(LengthUnits::Miles),
+            "spotting terrain correction");
+    }
 }
 
 void testMortalityGrid(const BehaveGrid& grid, ExecutionOptions options)
@@ -349,6 +484,33 @@ void testContainGrid(const BehaveGrid& grid, ExecutionOptions options)
             checkNear(time[i], point.getFinalTimeSinceReport(TimeUnits::Minutes), "contain time");
         }
     }
+    resources[0].arrival = 2;
+    in.resourceCount = 1;
+    const unsigned char mask[] = {0, 1, 0, 1};
+    in.activeMask = mask;
+    grid.runContain({2, 2}, in, {cost, line, size, time, result, status}, options);
+    check(std::isnan(cost[0]) && status[2] == CellStatus::Masked, "uniform containment mask");
+    check(status[3] == CellStatus::Success && result[1] == result[3], "broadcast containment");
+    checkNear(line[3], 39.539849615, "broadcast line length");
+    const unsigned char none[] = {0, 0, 0, 0};
+    in.activeMask = none;
+    grid.runContain({2, 2}, in, {cost, line, size, time, result, status}, options);
+    check(status[1] == CellStatus::Masked && std::isnan(line[3]), "fully masked containment");
+    in.activeMask = nullptr;
+    const double rates[] = {5, 8, 5, 8};
+    in.reportRate = rates;
+    grid.runContain({2, 2}, in, {cost, line, size, time, result, status}, options);
+    for (int i = 0; i < 4; ++i)
+    {
+        ContainAdapter point;
+        point.setReportSize(1, AreaUnits::Acres);
+        point.setReportRate(rates[i], SpeedUnits::ChainsPerHour);
+        point.setLwRatio(3);
+        point.addResource(2, 8, TimeUnits::Hours, 20, SpeedUnits::ChainsPerHour, "crew", 30, 10);
+        point.doContainRun();
+        checkNear(line[i], point.getFinalFireLineLength(LengthUnits::Chains), "fixed crew varying rate");
+        check(result[i] == point.getContainmentStatus(), "fixed crew status");
+    }
 }
 
 void testFireSize(const BehaveGrid& grid, ExecutionOptions options)
@@ -375,6 +537,64 @@ void testFireSize(const BehaveGrid& grid, ExecutionOptions options)
             checkNear(area[i], point.getFireArea(crown, AreaUnits::Acres, 30, in.timeUnits), "fire area");
             checkNear(ratio[i], point.getFireLengthToWidthRatio(), "length to width");
         }
+    }
+}
+
+void testPreparedFuel(ExecutionOptions options)
+{
+    FuelModels fuels;
+    BehaveGrid grid(fuels);
+    // Change each moisture class separately, including the dynamic curing
+    // thresholds. The last cell repeats the initial inputs after several misses.
+    const double one[] = {6, 9, 9, 9, 9, 9, 9, 9, 6, 6};
+    const double ten[] = {7, 7, 8, 8, 8, 8, 8, 8, 7, 7};
+    const double hundred[] = {8, 8, 8, 12, 12, 12, 12, 12, 8, 8};
+    const double herb[] = {60, 60, 60, 60, 30, 120, 90, 90, 60, 60};
+    const double woody[] = {90, 90, 90, 90, 90, 90, 90, 65, 90, 90};
+    SurfaceGridInputs in;
+    in.fuelModelNumber = 124;
+    in.moistureUnits = FractionUnits::Percent;
+    in.moistureOneHour = one;
+    in.moistureTenHour = ten;
+    in.moistureHundredHour = hundred;
+    in.moistureLiveHerbaceous = herb;
+    in.moistureLiveWoody = woody;
+    in.windHeight = WindHeightInputMode::TenMeter;
+    in.windSpeed = 13;
+    in.windDirection = 360;
+    in.slopeUnits = SlopeUnits::Percent;
+    in.slope = 30;
+    in.aspect = 80;
+    double rates[10]{}, flames[10]{}, intensities[10]{}, directions[10]{};
+    SurfaceGridOutputs out{rates, flames, intensities, directions};
+    out.spreadRateUnits = SpeedUnits::MetersPerMinute;
+    out.flameLengthUnits = LengthUnits::Meters;
+    out.intensityUnits = FirelineIntensityUnits::KilowattsPerMeter;
+
+    auto compare = [&] {
+        grid.runSurface({2, 5}, in, out, options);
+        for (int i = 0; i < 10; ++i)
+        {
+            Surface point(fuels);
+            point.updateSurfaceInputs(in.fuelModelNumber[i], one[i], ten[i], hundred[i], herb[i], woody[i],
+                in.moistureUnits, 13, in.windSpeedUnits, in.windHeight, 360, in.orientation, 30,
+                in.slopeUnits, 80, 0, in.coverUnits, 0, in.canopyHeightUnits, 0, in.crownRatioUnits);
+            point.doSurfaceRunInDirectionOfMaxSpread();
+            checkNear(rates[i], point.getSpreadRate(out.spreadRateUnits), "prepared spread");
+            checkNear(flames[i], point.getFlameLength(out.flameLengthUnits), "prepared flame");
+            checkNear(intensities[i], point.getFirelineIntensity(out.intensityUnits), "prepared intensity");
+            checkNear(directions[i], point.getDirectionOfMaxSpread(), "prepared direction");
+        }
+    };
+    compare();
+    in.fuelModelNumber = 220;
+    for (double depth : {1.0, 3.0})
+    {
+        check(fuels.setCustomFuelModel(220, "TST", "Dynamic test model", depth, LengthUnits::Feet,
+            30, FractionUnits::Percent, 8000, 8000, HeatOfCombustionUnits::BtusPerPound,
+            .03, .02, .01, .03, .01, LoadingUnits::PoundsPerSquareFoot,
+            1600, 1800, 1500, SurfaceAreaToVolumeUnits::SquareFeetOverCubicFeet, true), "custom fuel");
+        compare();
     }
 }
 
@@ -454,6 +674,28 @@ int main()
         check(rejected, "OpenMP unavailable");
     }
 
+    if (BehaveGrid::hasOpenMPTarget())
+    {
+        const ExecutionOptions target{ExecutionBackend::OpenMPTarget, 2};
+        double result[8]{};
+        grid.runSurface({2, 4}, in, {result}, target);
+        for (int i : {0, 1, 4, 5, 6}) checkNear(result[i], rates[i], "target surface");
+        for (int i : {2, 3, 7}) check(std::isnan(result[i]), "target skipped cell");
+        testPreparedFuel(target);
+        testCrown(fuels, grid, target);
+        bool rejected = false;
+        try { grid.runSafety({1, 1}, {}, {}, target); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "unsupported target module");
+    }
+    else
+    {
+        bool rejected = false;
+        try { grid.runSurface({2, 4}, in, out, {ExecutionBackend::OpenMPTarget, 2}); }
+        catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "target unavailable");
+    }
+
     in.fuelModelNumber = 124;
     in.activeMask = nullptr;
     in.windSpeed = 5.0;
@@ -500,6 +742,8 @@ int main()
     }
     catch (const std::overflow_error&) {}
     auto testModules = [&](ExecutionOptions options) {
+        testExtendedSurface(fuels, grid, options);
+        testPreparedFuel(options);
         testCrown(fuels, grid, options);
         testTools(grid, options);
         testSpot(grid, options);

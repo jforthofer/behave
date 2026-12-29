@@ -53,6 +53,7 @@ void Mortality::memberwiseCopyAssignment(const Mortality& rhs)
     mortalityInputs_ = rhs.mortalityInputs_;
 
     speciesMasterTable_ = rhs.speciesMasterTable_;
+    speciesIndex_ = rhs.speciesIndex_;
     equationRequiredFieldTable_ = rhs.equationRequiredFieldTable_;
     boleCharTable_ = rhs.boleCharTable_;
     canopyCoefficientTable_ = rhs.canopyCoefficientTable_;
@@ -642,7 +643,7 @@ double  Mortality::calculateMortalityCrownScorch()
     blackHillsFlameLength = Fl;
     scorchHeight = getScorchHeight(LengthUnits::Feet);
 
-    if(speciesMasterTable_->getSpeciesTableIndexFromSpeciesCodeAndEquationType(mortalityInputs_.getSpeciesCode(), mortalityInputs_.getEquationType()) == -1) // Check for Valid Species        
+    if (currentSpeciesIndex() < 0)
     {
         //sprintf(cr_ErrMes, "Invalid Species: %s", mortalityInputs_.speciesCode_);
         return -1.0;
@@ -2174,6 +2175,7 @@ bool Mortality::updateInputsForSpeciesCodeAndEquationType(std::string speciesCod
     
     if(speciesIndex >= 0)
     {
+        speciesIndex_ = speciesIndex;
         mortalityInputs_.setEquationType(speciesMasterTable_->record_[speciesIndex].equationType);
         mortalityInputs_.setCrownScorchOrBoleCharEquationNumber(speciesMasterTable_->record_[speciesIndex].mortalityEquationNumber);
         mortalityInputs_.setCrownDamageEquationCode(speciesMasterTable_->record_[speciesIndex].crownDamageEquationCode);
@@ -2184,6 +2186,19 @@ bool Mortality::updateInputsForSpeciesCodeAndEquationType(std::string speciesCod
     }
 
     return false; // Error
+}
+
+// Reuse the selected record while the species and equation remain unchanged.
+// The caller owns the table, so verify the index and key before using it.
+int Mortality::currentSpeciesIndex() const
+{
+    const auto& records = speciesMasterTable_->record_;
+    const auto code = mortalityInputs_.getSpeciesCode();
+    const auto equation = mortalityInputs_.getEquationType();
+    if (speciesIndex_ >= 0 && static_cast<std::size_t>(speciesIndex_) < records.size()
+        && records[speciesIndex_].speciesCode == code && records[speciesIndex_].equationType == equation)
+        return speciesIndex_;
+    return speciesMasterTable_->getSpeciesTableIndexFromSpeciesCodeAndEquationType(code, equation);
 }
 
 /****************************************************************************
@@ -2200,7 +2215,7 @@ double Mortality::calculateBarkThickness()
 {
     int index, barkEquation;
     double f, barkThickness;
-    index = speciesMasterTable_->getSpeciesTableIndexFromSpeciesCodeAndEquationType(mortalityInputs_.getSpeciesCode(), mortalityInputs_.getEquationType());
+    index = currentSpeciesIndex();
     if(index < 0)
     {
         //strcpy(errMes, "Logic Error - Can't Find Species in function calculateBarkThickness");
@@ -2448,7 +2463,7 @@ double Mortality::calculateCrownCover()
         return 0;
     }
 
-    speciesTableIndex = speciesMasterTable_->getSpeciesTableIndexFromSpeciesCodeAndEquationType(mortalityInputs_.getSpeciesCode(), mortalityInputs_.getEquationType()); // Get index into Species table
+    speciesTableIndex = currentSpeciesIndex(); // Get index into Species table
 
     const int canopyCoefficientTableIndex = speciesMasterTable_->record_[speciesTableIndex].crownCoefficientCode;
 

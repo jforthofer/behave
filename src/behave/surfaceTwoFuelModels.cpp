@@ -312,30 +312,29 @@ void SurfaceTwoFuelModels::calculateFireOutputsForEachModel(bool hasDirectionOfI
 
 void SurfaceTwoFuelModels::calculateSpreadRateBasedOnMethod()
 {
-    // If area weighted spread rate ...
-    if (twoFuelModelsMethod_ == TwoFuelModelsMethod::Arithmetic)
+    spreadRate_ = combineRates(twoFuelModelsMethod_, rosForFuelModel_[0], rosForFuelModel_[1],
+        coverageForFuelModel_[0], lengthToWidthRatioForFuelModel_[1]);
+}
+
+double SurfaceTwoFuelModels::combineRates(TwoFuelModelsMethod::TwoFuelModelsMethodEnum method,
+    double first, double second, double firstCoverage, double secondLengthToWidth)
+{
+    if (firstCoverage == 1.0) return first;
+    if (firstCoverage == 0.0) return second;
+    const double secondCoverage = 1.0 - firstCoverage;
+    if (method == TwoFuelModelsMethod::Arithmetic)
+        return firstCoverage * first + secondCoverage * second;
+    if (method == TwoFuelModelsMethod::Harmonic)
     {
-        spreadRate_ = (coverageForFuelModel_[TwoFuelModelsContants::First] * rosForFuelModel_[TwoFuelModelsContants::First]) +
-            (coverageForFuelModel_[TwoFuelModelsContants::Second] * rosForFuelModel_[TwoFuelModelsContants::Second]);
+        if (first <= 1e-6 || second <= 1e-6) return 0.0;
+        return 1.0 / (firstCoverage / first + secondCoverage / second);
     }
-    // else if harmonic mean spread rate...
-    else if (twoFuelModelsMethod_ == TwoFuelModelsMethod::Harmonic)
+    if (method == TwoFuelModelsMethod::TwoDimensional && (first > 0 || second > 0))
     {
-        if (rosForFuelModel_[TwoFuelModelsContants::First] > 0.000001 && rosForFuelModel_[TwoFuelModelsContants::Second] > 0.000001)
-        {
-            spreadRate_ = 1.0 / ((coverageForFuelModel_[TwoFuelModelsContants::First] / rosForFuelModel_[TwoFuelModelsContants::First]) +
-                (coverageForFuelModel_[TwoFuelModelsContants::Second] / rosForFuelModel_[TwoFuelModelsContants::Second]));
-        }
+        // BehavePlus uses a 2x2 block and the second fuel's length-to-width ratio.
+        double rates[] = {first, second};
+        double coverage[] = {firstCoverage, secondCoverage};
+        return surfaceFireExpectedSpreadRate(rates, coverage, 2, secondLengthToWidth, 2, 2, 0);
     }
-    // else if Finney's 2-dimensional spread rate...
-    else if (twoFuelModelsMethod_ == TwoFuelModelsMethod::TwoDimensional)
-    {
-        //double lbRatio = lengthToWidthRatioForFuelModel_[TwoFuelModels::FIRST]; // get first fuel model's length-to-width ratio
-        double lbRatio = lengthToWidthRatioForFuelModel_[TwoFuelModelsContants::Second]; // using fuel model's length-to-width ratio seems to agree with BehavePlus
-        int samples = 2; // from behavePlus.xml
-        int depth = 2; // from behavePlus.xml
-        int laterals = 0; // from behavePlus.xml
-        spreadRate_ = surfaceFireExpectedSpreadRate(rosForFuelModel_, coverageForFuelModel_, TwoFuelModelsContants::NumberOfModels, lbRatio,
-            samples, depth, laterals);
-    }
+    return 0.0;
 }

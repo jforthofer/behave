@@ -151,6 +151,11 @@ protected:
     double flatDistanceFromBurningPile_;        // Maximum spotting distance over flat terrain for burning pile(mi).
     double flatDistanceFromSurfaceFire_;        // Maximum spotting distance over flat terrain for surface fire(mi).
     double flatDistanceFromTorchingTrees_;      // Maximum spotting distance over flat terrain for torching trees(mi).
+    struct CrownConditions
+    {
+        double height, intensity, wind;
+    };
+    CrownConditions lastCrown_ = {0, 0, -1};
     double flatDistanceFromActiveCrown_;      // Maximum spotting distance over flat terrain for torching trees(mi).
 
     double mountainDistanceFromBurningPile_;    // Maximum spotting distance over mountain terrain for burning pile(mi).

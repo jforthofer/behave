@@ -46,6 +46,9 @@ public:
         bool hasDirectionOfInterest, double directionOfInterest,
         SurfaceFireSpreadDirectionMode::SurfaceFireSpreadDirectionModeEnum directionMode);
 
+    static double combineRates(TwoFuelModelsMethod::TwoFuelModelsMethodEnum method,
+        double first, double second, double firstCoverage, double secondLengthToWidth);
+
     //public getters
     bool getWindLimitExceeded() const;
     double getReactionIntensity() const;
@@ -62,7 +65,7 @@ public:
     double getFireLengthToWidthRatio() const;
 
 protected:
-    double surfaceFireExpectedSpreadRate(double* ros, double* coverage, int fuels,
+    static double surfaceFireExpectedSpreadRate(double* ros, double* coverage, int fuels,
         double lbRatio, int samples, int depth, int laterals);
     void calculateFireOutputsForEachModel(bool hasDirectionOfInterest, double directionOfInterest,
         SurfaceFireSpreadDirectionMode::SurfaceFireSpreadDirectionModeEnum directionMode);

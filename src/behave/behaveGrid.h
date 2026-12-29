@@ -27,6 +27,7 @@ public:
     GridField(T value = T{}) : value_(value) {}
     template<class U, class = typename std::enable_if<std::is_convertible<U*, const T*>::value>::type>
     GridField(U* data) : data_(data) {}
+    bool isConstant() const { return !data_; }
     T operator[](std::size_t i) const { return data_ ? data_[i] : value_; }
 
 private:
@@ -35,6 +36,43 @@ private:
 };
 
 enum class CellStatus : unsigned char { Success, Masked, InvalidInput, Nonburnable };
+
+enum class SurfaceFuelType { Standard, TwoFuel, Chaparral, PalmettoGallberry, WesternAspen };
+
+struct TwoFuelGridInputs
+{
+    GridField<int> secondFuelModelNumber;
+    GridField<double> firstFuelCoverage;
+    FractionUnits::FractionUnitsEnum coverageUnits = FractionUnits::Fraction;
+    TwoFuelModelsMethod::TwoFuelModelsMethodEnum method = TwoFuelModelsMethod::Arithmetic;
+};
+
+struct ChaparralGridInputs
+{
+    GridField<ChaparralFuelLoadInputMode::ChaparralFuelInputLoadModeEnum> mode =
+        ChaparralFuelLoadInputMode::DirectFuelLoad;
+    GridField<ChaparralFuelType::ChaparralFuelTypeEnum> type;
+    GridField<double> depth, deadFraction, totalLoad;
+    LengthUnits::LengthUnitsEnum depthUnits = LengthUnits::Feet;
+    LoadingUnits::LoadingUnitsEnum loadUnits = LoadingUnits::PoundsPerSquareFoot;
+};
+
+struct PalmettoGallberryGridInputs
+{
+    GridField<double> ageOfRough, understoryHeight, coverage, overstoryBasalArea;
+    LengthUnits::LengthUnitsEnum heightUnits = LengthUnits::Feet;
+    FractionUnits::FractionUnitsEnum coverageUnits = FractionUnits::Fraction;
+    BasalAreaUnits::BasalAreaUnitsEnum basalAreaUnits = BasalAreaUnits::SquareFeetPerAcre;
+};
+
+struct WesternAspenGridInputs
+{
+    GridField<int> model; // 1 through 5
+    GridField<double> curing, dbh;
+    GridField<AspenFireSeverity::AspenFireSeverityEnum> severity;
+    FractionUnits::FractionUnitsEnum curingUnits = FractionUnits::Fraction;
+    LengthUnits::LengthUnitsEnum dbhUnits = LengthUnits::Inches;
+};
 
 struct SurfaceGridInputs
 {
@@ -54,6 +92,16 @@ struct SurfaceGridInputs
     FractionUnits::FractionUnitsEnum coverUnits = FractionUnits::Fraction;
     LengthUnits::LengthUnitsEnum canopyHeightUnits = LengthUnits::Feet;
     FractionUnits::FractionUnitsEnum crownRatioUnits = FractionUnits::Fraction;
+
+    // CPU surface options. Only the selected fuel group's fields are read.
+    GridField<SurfaceFuelType> fuelType = SurfaceFuelType::Standard;
+    TwoFuelGridInputs twoFuel;
+    ChaparralGridInputs chaparral;
+    PalmettoGallberryGridInputs palmetto;
+    WesternAspenGridInputs aspen;
+    GridField<double> directionOfInterest; // degrees in the selected orientation
+    SurfaceFireSpreadDirectionMode::SurfaceFireSpreadDirectionModeEnum directionMode =
+        SurfaceFireSpreadDirectionMode::FromIgnitionPoint;
 };
 
 struct SurfaceGridOutputs
@@ -67,6 +115,11 @@ struct SurfaceGridOutputs
     LengthUnits::LengthUnitsEnum flameLengthUnits = LengthUnits::Feet;
     FirelineIntensityUnits::FirelineIntensityUnitsEnum intensityUnits =
         FirelineIntensityUnits::BtusPerFootPerSecond;
+    // Supplying any directional buffer requests the additional direction.
+    double* directionalSpreadRate = nullptr;
+    double* directionalFirelineIntensity = nullptr;
+    double* directionalFlameLength = nullptr;
+    double* aspenMortality = nullptr; // fraction, NaN outside western aspen
 };
 
 enum class CrownMethod { Rothermel, ScottAndReinhardt };
@@ -286,7 +339,7 @@ struct FireSizeGridOutputs
     AreaUnits::AreaUnitsEnum areaUnits = AreaUnits::Acres;
 };
 
-enum class ExecutionBackend { Serial, OpenMP };
+enum class ExecutionBackend { Serial, OpenMP, OpenMPTarget };
 
 struct ExecutionOptions
 {
@@ -302,6 +355,9 @@ public:
     explicit BehaveGrid(const FuelModels& fuels) : fuels_(fuels) {}
     BehaveGrid(FuelModels&&) = delete;
     static bool hasOpenMP();
+    // Compiled target support and runtime device discovery are independent.
+    static bool hasOpenMPTarget();
+    static int targetDeviceCount();
     void runSurface(GridShape shape, const SurfaceGridInputs& inputs,
         const SurfaceGridOutputs& outputs, ExecutionOptions options = {}) const;
     void runCrown(GridShape shape, const CrownGridInputs& inputs,

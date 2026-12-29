@@ -29,6 +29,7 @@
 ******************************************************************************/
 
 #include "crown.h"
+#include "crownCompute.h"
 
 #include <cmath>
 #include "fuelModels.h"
@@ -74,38 +75,16 @@ void Crown::memberwiseCopyAssignment(const Crown& rhs)
     crownInputs_ = rhs.crownInputs_;
 
     fireType_ = rhs.fireType_;
-    surfaceFireHeatPerUnitArea_ = rhs.surfaceFireHeatPerUnitArea_;
-    surfaceFirelineIntensity_ = rhs.surfaceFirelineIntensity_;
-    crownFuelLoad_ = rhs.crownFuelLoad_;
-    canopyHeatPerUnitArea_ = rhs.canopyHeatPerUnitArea_;
-    crownFireHeatPerUnitArea_ = rhs.crownFireHeatPerUnitArea_;
     crownFirelineIntensity_ = rhs.crownFirelineIntensity_;
     crownFlameLength_ = rhs.crownFlameLength_;
     crownFireSpreadRate_ = rhs.crownFireSpreadRate_;
-    crownCriticalSurfaceFirelineIntensity_ = rhs.crownCriticalSurfaceFirelineIntensity_;
-    crownCriticalFireSpreadRate_ = rhs.crownCriticalFireSpreadRate_;
-    crownCriticalSurfaceFlameLength_ = rhs.crownCriticalSurfaceFlameLength_;
-    crownFireActiveRatio_ = rhs.crownFireActiveRatio_;
-    crownFireTransitionRatio_ = rhs.crownFireTransitionRatio_;
     windSpeedAtTwentyFeet_ = rhs.windSpeedAtTwentyFeet_;
     crownFireLengthToWidthRatio_ = rhs.crownFireLengthToWidthRatio_;
-
-    surfaceFireSpreadRate_ = rhs.surfaceFireSpreadRate_;
-    surfaceFireCriticalSpreadRate_ = rhs.surfaceFireCriticalSpreadRate_;
-
-    passiveCrownFireSpreadRate_ = rhs.passiveCrownFireSpreadRate_;
-    passiveCrownFireHeatPerUnitArea_ = rhs.passiveCrownFireHeatPerUnitArea_;
-    passiveCrownFireLineIntensity_ = rhs.passiveCrownFireLineIntensity_;
-    passiveCrownFireFlameLength_ = rhs.passiveCrownFireFlameLength_;
 
     finalSpreadRate_ = rhs.finalSpreadRate_;
     finalHeatPerUnitArea_ = rhs.finalHeatPerUnitArea_;
     finalFirelineIntesity_ = rhs.finalFirelineIntesity_;
     finalFlameLength_ = rhs.finalFlameLength_;
-
-    isSurfaceFire_ = rhs.isSurfaceFire_;
-    isPassiveCrownFire_ = rhs.isPassiveCrownFire_;
-    isActiveCrownFire_ = rhs.isActiveCrownFire_;
 
     crownFireActiveWindSpeed_ = rhs.crownFireActiveWindSpeed_;
     crownFractionBurned_ = rhs.crownFractionBurned_;
@@ -113,242 +92,80 @@ void Crown::memberwiseCopyAssignment(const Crown& rhs)
 
 void Crown::doCrownRunRothermel()
 {
-    // This method uses Rothermel's 1991 crown fire correlation to calculate Crown fire average spread rate (ft/min)
-    double canopyHeight = surfaceFuel_.getCanopyHeight(LengthUnits::Feet);
-    double canopyBaseHeight = crownInputs_.getCanopyBaseHeight(LengthUnits::Feet);
-    double crownRatio = 0;
-    if (canopyHeight > 0) {
-        crownRatio = (canopyHeight - canopyBaseHeight) / canopyHeight;
-    }
-
-    // Step 1: Do surface run and store values needed for further calculations 
-    if (surfaceFuel_.getWindAdjustmentFactorCalculationMethod() == WindAdjustmentFactorCalculationMethod::UseCrownRatio) {
-      surfaceFuel_.setCrownRatio(crownRatio, FractionUnits::Fraction);
-    }
-    surfaceFuel_.doSurfaceRunInDirectionOfMaxSpread(); // Crown ROS output given in direction of max spread 
-    surfaceFireHeatPerUnitArea_ = surfaceFuel_.getHeatPerUnitArea(HeatPerUnitAreaUnits::BtusPerSquareFoot);
-    surfaceFirelineIntensity_ = surfaceFuel_.getFirelineIntensity(FirelineIntensityUnits::BtusPerFootPerSecond);
-    surfaceFireSpreadRate_ = surfaceFuel_.getSpreadRate(SpeedUnits::FeetPerMinute); // Byram
-    surfaceFireFlameLength_ = surfaceFuel_.getFlameLength(LengthUnits::Feet); // Byram
-    
-    // Step 2: Create the crown fuel model (fire behavior fuel model 10)
-    crownFuel_ = surfaceFuel_;
-    crownFuel_.setWindAdjustmentFactorCalculationMethod(WindAdjustmentFactorCalculationMethod::UserInput);
-    double windAdjustmentFactor = 0.4; // Wind adjustment factor is assumed to be 0.4 for crown fuels
-    crownFuel_.setUserProvidedWindAdjustmentFactor(windAdjustmentFactor);
-    crownFuel_.setFuelModelNumber(10); // Set the fuel model used to fuel model 10
-    crownFuel_.setSlope(0.0, SlopeUnits::Degrees); // Slope is assumed to be zero
-    crownFuel_.setWindAndSpreadOrientationMode(WindAndSpreadOrientationMode::RelativeToUpslope);
-    crownFuel_.setWindDirection(0.0); // Wind direction is assumed to be upslope
-
-    // Step 3: Determine crown fire behavior
-    crownFuel_.doSurfaceRunInDirectionOfMaxSpread();
-    crownFireSpreadRate_ = 3.34 * crownFuel_.getSpreadRate(SpeedUnits::FeetPerMinute); // Rothermel 1991
-
-    // Step 4: Calculate remaining crown fire characteristics
-    calculateCrownFuelLoad();
-    calculateCanopyHeatPerUnitArea();
-    calculateCrownFireHeatPerUnitArea();
-    calculateCrownFirelineIntensity();
-    calculateCrownFlameLength();
-
-    calculateCrownCriticalFireSpreadRate();
-    calculateCrownFireActiveRatio();
-
-    calculateCrownCriticalSurfaceFireIntensity();
-    calculateCrownCriticalSurfaceFlameLength();
-    calculateCrownFireTransitionRatio();
-
-    calculateWindSpeedAtTwentyFeet();
-
-    // Calculate crown fire dimensions
-    crownFireSize_.calculateFireBasicDimensions(true, windSpeedAtTwentyFeet_, SpeedUnits::MilesPerHour, crownFireSpreadRate_, SpeedUnits::FeetPerMinute);
-    crownFireLengthToWidthRatio_ = crownFireSize_.getFireLengthToWidthRatio();
-
-    // Determine if/what type of crown fire has occured
-    calculateFireTypeRothermel();
-    // Determine final fire behavior
-    assignFinalFireBehaviorBasedOnFireType(CrownModelType::rothermel);
+    runCrown(false);
 }
 
 void Crown::doCrownRunScottAndReinhardt()
 {
-    // Scott and Reinhardt (2001) linked models method for crown fire
-    double canopyHeight = surfaceFuel_.getCanopyHeight(LengthUnits::Feet);
-    double canopyBaseHeight = crownInputs_.getCanopyBaseHeight(LengthUnits::Feet);
-    double crownRatio = 0;
-    if (canopyHeight > 0) {
-        crownRatio = (canopyHeight - canopyBaseHeight) / canopyHeight;
-    }
+    runCrown(true);
+}
 
-    // Step 1: Do surface run and store values needed for further calculations
-    if (surfaceFuel_.getWindAdjustmentFactorCalculationMethod() == WindAdjustmentFactorCalculationMethod::UseCrownRatio) {
-      surfaceFuel_.setCrownRatio(crownRatio, FractionUnits::Fraction);
-    }
-    // Before the surface run the wind adjustment can still reflect the last
-    // fuel bed. Use the measured wind directly when it is available.
-    double windSpeed = surfaceFuel_.getInputWindSpeed(SpeedUnits::FeetPerMinute);
-    if (surfaceFuel_.getWindHeightInputMode() == WindHeightInputMode::TenMeter)
+void Crown::runCrown(bool scott)
+{
+    const double height = surfaceFuel_.getCanopyHeight(LengthUnits::Feet);
+    const double base = crownInputs_.getCanopyBaseHeight(LengthUnits::Feet);
+    const auto canopy = behave::prepareCanopy(height, base,
+        crownInputs_.getCanopyBulkDensity(DensityUnits::PoundsPerCubicFoot),
+        crownInputs_.getMoistureFoliar(FractionUnits::Fraction));
+    if (surfaceFuel_.getWindAdjustmentFactorCalculationMethod() == WindAdjustmentFactorCalculationMethod::UseCrownRatio)
     {
-        windSpeed = WindSpeedUtility().windSpeedAtTwentyFeetFromTenMeter(windSpeed);
+        surfaceFuel_.setCrownRatio(height > 0 ? (height - base) / height : 0.0, FractionUnits::Fraction);
     }
-    else if (surfaceFuel_.getWindHeightInputMode() == WindHeightInputMode::DirectMidflame)
+    if (scott)
     {
-        windSpeed = surfaceFuel_.getWindSpeed(SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
+        // Before the surface run the wind adjustment can reflect the last fuel bed.
+        double wind = surfaceFuel_.getInputWindSpeed(SpeedUnits::FeetPerMinute);
+        if (surfaceFuel_.getWindHeightInputMode() == WindHeightInputMode::TenMeter)
+            wind = WindSpeedUtility().windSpeedAtTwentyFeetFromTenMeter(wind);
+        else if (surfaceFuel_.getWindHeightInputMode() == WindHeightInputMode::DirectMidflame)
+            wind = surfaceFuel_.getWindSpeed(SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
+        surfaceFuel_.setWindSpeed(wind, SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
     }
-    surfaceFuel_.setWindSpeed(windSpeed, SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
     surfaceFuel_.doSurfaceRunInDirectionOfMaxSpread();
-    surfaceFireSpreadRate_ = surfaceFuel_.getSpreadRate(SpeedUnits::FeetPerMinute); // Rothermel 1991
-    surfaceFireHeatPerUnitArea_ = surfaceFuel_.getHeatPerUnitArea(HeatPerUnitAreaUnits::BtusPerSquareFoot);
-    surfaceFirelineIntensity_ = surfaceFuel_.getFirelineIntensity(FirelineIntensityUnits::BtusPerFootPerSecond);
-    surfaceFireFlameLength_ = surfaceFuel_.getFlameLength(LengthUnits::Feet); // Byram
+    const behave::FireBehavior surface{
+        surfaceFuel_.getSpreadRate(SpeedUnits::FeetPerMinute),
+        surfaceFuel_.getHeatPerUnitArea(HeatPerUnitAreaUnits::BtusPerSquareFoot),
+        surfaceFuel_.getFirelineIntensity(FirelineIntensityUnits::BtusPerFootPerSecond),
+        surfaceFuel_.getFlameLength(LengthUnits::Feet)};
 
-    // Step 2: Create the crown fuel model (fire behavior fuel model 10)
+    // Rothermel (1991) uses model 10 on level ground with 40% of the open wind.
     crownFuel_ = surfaceFuel_;
-    crownFuel_.setFuelModelNumber(10); // Set the crown fuel model used to fuel model 10
+    crownFuel_.setFuelModelNumber(10);
     crownFuel_.setWindAdjustmentFactorCalculationMethod(WindAdjustmentFactorCalculationMethod::UserInput);
-    crownFuel_.setUserProvidedWindAdjustmentFactor(0.4); // Wind adjustment factor is assumed to be 0.4
-    crownFuel_.setSlope(0, SlopeUnits::Degrees);
+    crownFuel_.setUserProvidedWindAdjustmentFactor(0.4);
+    crownFuel_.setSlope(0.0, SlopeUnits::Degrees);
     crownFuel_.setWindAndSpreadOrientationMode(WindAndSpreadOrientationMode::RelativeToUpslope);
-    crownFuel_.setWindDirection(0.0); // Wind direction is assumed to be upslope
-    crownFuel_.setWindSpeed(windSpeed, SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
-
-    // Step 3: Determine crown fire behavior
+    crownFuel_.setWindDirection(0.0);
     crownFuel_.doSurfaceRunInDirectionOfMaxSpread();
-    crownFireSpreadRate_ = 3.34 * crownFuel_.getSpreadRate(SpeedUnits::FeetPerMinute); // Rothermel 1991
 
-    // Step 4: Calculate remaining crown fire characteristics
-    calculateCrownFireActiveWindSpeed();
-    calculateCrownFuelLoad();
-    calculateCanopyHeatPerUnitArea();
-    calculateCrownFireHeatPerUnitArea();
-    calculateCrownFirelineIntensity();
-    calculateCrownFlameLength();
-    calculateCrownCriticalFireSpreadRate();
-    calculateCrownCriticalSurfaceFireIntensity();
-    calculateCrownCriticalSurfaceFlameLength();
-    calculateCrownFireActiveRatio();
-    calculateCrownFireTransitionRatio();
     calculateWindSpeedAtTwentyFeet();
-
-    // Calculate crown fire dimensions
-    crownFireSize_.calculateFireBasicDimensions(true, windSpeedAtTwentyFeet_, SpeedUnits::MilesPerHour, crownFireSpreadRate_, SpeedUnits::FeetPerMinute);
+    crownFireActiveWindSpeed_ = 0.0;
+    double rateAtActiveWind = 0.0;
+    if (scott)
+    {
+        crownFireActiveWindSpeed_ = behave::activeWind(canopy.density,
+            crownFuel_.getReactionIntensity(HeatSourceAndReactionIntensityUnits::BtusPerSquareFootPerMinute),
+            crownFuel_.getHeatSink(HeatSinkUnits::BtusPerCubicFoot));
+        Surface saved = surfaceFuel_;
+        surfaceFuel_.setWindSpeed(crownFireActiveWindSpeed_, SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
+        surfaceFuel_.doSurfaceRunInDirectionOfMaxSpread();
+        rateAtActiveWind = surfaceFuel_.getSpreadRate(SpeedUnits::FeetPerMinute);
+        surfaceFuel_ = saved;
+    }
+    const auto result = behave::finishCrown(canopy, surface,
+        crownFuel_.getSpreadRate(SpeedUnits::FeetPerMinute), scott, rateAtActiveWind);
+    fireType_ = result.type;
+    crownFractionBurned_ = result.fractionBurned;
+    crownFireSpreadRate_ = result.crown.rate;
+    crownFirelineIntensity_ = result.crown.intensity;
+    crownFlameLength_ = result.crown.flame;
+    finalSpreadRate_ = result.finalFire.rate;
+    finalHeatPerUnitArea_ = result.finalFire.heat;
+    finalFirelineIntesity_ = result.finalFire.intensity;
+    finalFlameLength_ = result.finalFire.flame;
+    crownFireSize_.calculateFireBasicDimensions(true, windSpeedAtTwentyFeet_, SpeedUnits::MilesPerHour,
+        crownFireSpreadRate_, SpeedUnits::FeetPerMinute);
     crownFireLengthToWidthRatio_ = crownFireSize_.getFireLengthToWidthRatio();
-
-    // Determine if/what type of crown fire has occured
-    calculateFireTypeRothermel();
-    calculateFireTypeScottAndReinhardt();
-
-    // Scott & Reinhardt's critical surface fire spread rate (R'initiation) (ft/min)
-    calculateSurfaceFireCriticalSpreadRateScottAndReinhardt();
-
-    calculateCrowningSurfaceFireRateOfSpread();
-
-    // Scott & Reinhardt crown fraction burned
-    calculateCrownFractionBurned();
-
-    // Scott & Reinhardt torching (passive crown) spread rate, hpua, fireline intensity
-    passiveCrownFireSpreadRate_ = surfaceFireSpreadRate_
-        + crownFractionBurned_ * (crownFireSpreadRate_ - surfaceFireSpreadRate_);
-    passiveCrownFireHeatPerUnitArea_ = surfaceFireHeatPerUnitArea_ + canopyHeatPerUnitArea_ * crownFractionBurned_;
-    passiveCrownFireLineIntensity_ = passiveCrownFireHeatPerUnitArea_ * passiveCrownFireSpreadRate_ / 60.0;
-
-    // Scott & Reinhardt torching (passive) flame length
-    calculatePassiveCrownFlameLength();
-
-    // Determine final fire behavior
-    assignFinalFireBehaviorBasedOnFireType(CrownModelType::scott_and_reinhardt);
-}
-
-void Crown::calculateCrownFractionBurned()
-{
-    // Calculates the crown fraction burned as per Scott & Reinhardt.
-    // Using these parameters:
-    // surfaceFireSpreadRate_: the "actual" surface fire spread rate (ft/min).
-    // surfaceFireCriticalSpreadRate_: surface fire spread rate required to initiate torching/crowning (ft/min).
-    // crowningSurfaceFireRos_: Surface fire spread rate at which the active crown fire spread rate is fully achieved 
-    // and the crown fraction burned is 1.
-
-    double numerator = surfaceFireSpreadRate_ - surfaceFireCriticalSpreadRate_;
-    double denominator = crowningSurfaceFireRos_ - surfaceFireCriticalSpreadRate_;
-
-    crownFractionBurned_ = (denominator > 1e-07) ? (numerator / denominator) : 0.0;
-    crownFractionBurned_ = (crownFractionBurned_ > 1.0) ? 1.0 : crownFractionBurned_;
-    crownFractionBurned_ = (crownFractionBurned_ < 0.0) ? 0.0 : crownFractionBurned_;
-}
-
-void Crown::assignFinalFireBehaviorBasedOnFireType(CrownModelType::CrownModelTypeEnum crownModelType)
-{
-    if (crownModelType == CrownModelType::scott_and_reinhardt)
-    {
-        if (isSurfaceFire_)
-        {
-            finalSpreadRate_ = surfaceFireSpreadRate_;
-            finalHeatPerUnitArea_ = surfaceFireHeatPerUnitArea_;
-            finalFirelineIntesity_ = surfaceFirelineIntensity_;
-            finalFlameLength_ = surfaceFireFlameLength_;
-        }
-        else if (isPassiveCrownFire_)
-        {
-            finalSpreadRate_ = passiveCrownFireSpreadRate_;
-            finalHeatPerUnitArea_ = passiveCrownFireHeatPerUnitArea_;
-            finalFirelineIntesity_ = passiveCrownFireLineIntensity_;
-            finalFlameLength_ = passiveCrownFireFlameLength_;
-        }
-        else if (isActiveCrownFire_)
-        {
-            finalSpreadRate_ = crownFireSpreadRate_;
-            finalHeatPerUnitArea_ = crownFireHeatPerUnitArea_;
-            finalFirelineIntesity_ = crownFirelineIntensity_;
-            finalFlameLength_ = crownFlameLength_;
-        }
-    }
-    else if (crownModelType == CrownModelType::rothermel)
-    {
-        if (isSurfaceFire_)
-        {
-            finalSpreadRate_ = surfaceFireSpreadRate_;
-            finalHeatPerUnitArea_ = surfaceFireHeatPerUnitArea_;
-            finalFirelineIntesity_ = surfaceFirelineIntensity_;
-            finalFlameLength_ = surfaceFireFlameLength_;
-        }
-        else if (fireType_ == FireType::Torching)
-        {
-            finalSpreadRate_ = surfaceFireSpreadRate_;
-            finalHeatPerUnitArea_ = crownFireHeatPerUnitArea_;
-            finalFirelineIntesity_ = crownFirelineIntensity_;
-            finalFlameLength_ = crownFlameLength_;
-        }
-        else if (fireType_ == FireType::Crowning)
-        {
-            finalSpreadRate_ = crownFireSpreadRate_;
-            finalHeatPerUnitArea_ = crownFireHeatPerUnitArea_;
-            finalFirelineIntesity_ = crownFirelineIntensity_;
-            finalFlameLength_ = crownFlameLength_;
-        }
-    }
-}
-
-void Crown::calculateCrownFireActiveWindSpeed()
-{
-    // O'active is the 20-ft wind speed at which the crown canopy becomes fully available for active fire spread and:
-    // the crown fraction burned approaches 1, Ractive == R'active, and the surface fire spread rate would equal R'sa.
-    // See Scott & Reinhardt(2001) equation 20 on page 19.
-
-    double cbd = 16.0185 * getCanopyBulkDensity(DensityUnits::PoundsPerCubicFoot);
-    double ractive = 3.28084 * (3.0 / cbd);         // R'active, ft/min
-    double r10 = ractive / 3.34;                    // R'active = 3.34 * R10
-    double propFlux = 0.048317062998571636;         // Fuel model 10 actual propagating flux ratio
-    double reactionIntensity = crownFuel_.getReactionIntensity(HeatSourceAndReactionIntensityUnits::BtusPerSquareFootPerMinute);
-    double heatSink = crownFuel_.getHeatSink(HeatSinkUnits::BtusPerCubicFoot);
-    double ros0 = reactionIntensity * propFlux / heatSink;
-    double windB = 1.4308256324729873;              // Fuel model 10 actual wind factor B
-    double windBInv = 1.0 / windB;                  // Fuel model 10 actual inverse of wind factor B
-    double windK = 0.0016102128596515481;           // Fuel model 10 actual K = C*pow((beta/betOpt),-E)
-    double slopeFactor = 0.0;
-    double a = ((r10 / ros0) - 1.0 - slopeFactor) / windK;
-    double uMid = pow(a, windBInv);                 // midflame wind speed (ft/min)
-    crownFireActiveWindSpeed_ = uMid / 0.4;         // 20-ft wind speed (ft/min) for waf=0.4
 }
 
 double Crown::getCrownFireSpreadRate(SpeedUnits::SpeedUnitsEnum spreadRateUnits) const
@@ -437,33 +254,16 @@ double Crown::getCrownFractionBurned() const
 void Crown::initializeMembers()
 {
     fireType_ = FireType::Surface;
-    surfaceFireHeatPerUnitArea_ = 0.0;
-    surfaceFirelineIntensity_ = 0.0;
-    crownFuelLoad_ = 0.0;
-    canopyHeatPerUnitArea_ = 0.0;
-    crownFireHeatPerUnitArea_ = 0.0;
+    finalSpreadRate_ = 0.0;
+    finalHeatPerUnitArea_ = 0.0;
+    finalFirelineIntesity_ = 0.0;
+    finalFlameLength_ = 0.0;
     crownFirelineIntensity_ = 0.0;
     crownFlameLength_ = 0.0;
     crownFireSpreadRate_ = 0.0;
-    crownCriticalSurfaceFirelineIntensity_ = 0.0;
-    crownCriticalFireSpreadRate_ = 0.0;
-    crownCriticalSurfaceFlameLength_ = 0.0;
-    crownFireActiveRatio_ = 0.0;
-    crownFireTransitionRatio_ = 0.0;
-    windSpeedAtTwentyFeet_ = 0.0;;
+    windSpeedAtTwentyFeet_ = 0.0;
     crownFireLengthToWidthRatio_ = 1.0;
     crownFractionBurned_ = 0.0;
-    surfaceFireSpreadRate_ = 0.0;
-    surfaceFireCriticalSpreadRate_ = 0.0;
-
-    passiveCrownFireSpreadRate_ = 0.0;
-    passiveCrownFireHeatPerUnitArea_ = 0.0;
-    passiveCrownFireLineIntensity_ = 0.0;
-    passiveCrownFireFlameLength_ = 0.0;
-
-    isSurfaceFire_ = false;
-    isPassiveCrownFire_ = false;
-    isActiveCrownFire_ = false;
 
     crownFireActiveWindSpeed_ = 0.0;
     crownInputs_.initializeMembers();
@@ -472,110 +272,6 @@ void Crown::initializeMembers()
 void Crown::setFuelModels(FuelModels& fuelModels)
 {
     fuelModels_ = &fuelModels;
-}
-
-void Crown::calculateCanopyHeatPerUnitArea()
-{
-    const double LOW_HEAT_OF_COMBUSTION = 8000.0; // Low heat of combustion (hard coded to 8000 Btu/lbs)
-    canopyHeatPerUnitArea_ = crownFuelLoad_ * LOW_HEAT_OF_COMBUSTION;
-}
-
-void Crown::calculateCrownFireHeatPerUnitArea()
-{
-    crownFireHeatPerUnitArea_ = surfaceFireHeatPerUnitArea_ + canopyHeatPerUnitArea_;
-}
-
-void Crown::calculateCrownFuelLoad()
-{
-    double canopyBulkDensity = crownInputs_.getCanopyBulkDensity(DensityUnits::PoundsPerCubicFoot);
-    double canopyBaseHeight = crownInputs_.getCanopyBaseHeight(LengthUnits::Feet);
-    double canopyHeight = surfaceFuel_.getCanopyHeight(LengthUnits::Feet);
-    crownFuelLoad_ = canopyBulkDensity * (canopyHeight - canopyBaseHeight);
-}
-
-void Crown::calculateCrownFireTransitionRatio()
-{
-    crownFireTransitionRatio_ = ((crownCriticalSurfaceFirelineIntensity_ < 1.0e-7)
-        ? (0.00)
-        : (surfaceFirelineIntensity_ / crownCriticalSurfaceFirelineIntensity_));
-}
-
-void Crown::calculateCrownFirelineIntensity()
-{
-    crownFirelineIntensity_ = (crownFireSpreadRate_ / 60.0) * crownFireHeatPerUnitArea_;
-}
-
-void Crown::calculateCrownCriticalSurfaceFireIntensity()
-{
-    // Get moisture content in percent and constrain lower limit
-    double moistureFoliar = crownInputs_.getMoistureFoliar(FractionUnits::Percent);
-    moistureFoliar = (moistureFoliar < 30.0) ? 30.0 : moistureFoliar;
-
-    // Convert crown base height to meters and constrain lower limit
-    double crownBaseHeight = crownInputs_.getCanopyBaseHeight(LengthUnits::Meters);
-    crownBaseHeight = (crownBaseHeight < 0.1) ? 0.1 : crownBaseHeight;
-
-    // Critical surface fireline intensity (kW/m)
-    FirelineIntensityUnits::FirelineIntensityUnitsEnum firelineIntensityUnits = FirelineIntensityUnits::KilowattsPerMeter;
-    crownCriticalSurfaceFirelineIntensity_ = pow((0.010 * crownBaseHeight * (460.0 + 25.9 * moistureFoliar)), 1.5);
-
-    // Return as Btu/ft/s
-    crownCriticalSurfaceFirelineIntensity_ = FirelineIntensityUnits::toBaseUnits(crownCriticalSurfaceFirelineIntensity_, firelineIntensityUnits);
-}
-
-void Crown::calculateCrownCriticalSurfaceFlameLength()
-{
-    crownCriticalSurfaceFlameLength_ = surfaceFuel_.calculateFlameLength(crownCriticalSurfaceFirelineIntensity_,
-        FirelineIntensityUnits::BtusPerFootPerSecond, LengthUnits::Feet);
-}
-
-void Crown::calculateCrownFlameLength()
-{
-    // Uses Thomas's (1963) flame length (ft) given a fireline intensity (Btu/ft/s).
-    if (crownFirelineIntensity_ <= 0.0)
-    {
-        crownFlameLength_ = 0.0;
-    }
-    else
-    {
-        crownFlameLength_ = 0.2 * pow(crownFirelineIntensity_, (2.0 / 3.0));
-    }
-}
-
-void Crown::calculatePassiveCrownFlameLength()
-{
-    // Uses Thomas's (1963) flame length (ft) given a fireline intensity (Btu/ft/s).
-    if (passiveCrownFireLineIntensity_ <= 0.0)
-    {
-        passiveCrownFireFlameLength_ = 0.0;
-    }
-    else
-    {
-        passiveCrownFireFlameLength_ = 0.2 * pow(passiveCrownFireLineIntensity_, (2.0 / 3.0));
-    }
-}
-
-void Crown::calculateSurfaceFireCriticalSpreadRateScottAndReinhardt()
-{
-    // Scott & Reinhardt's critical surface fire spread rate (R'initiation) (ft/min)
-    surfaceFireCriticalSpreadRate_ = (60. * crownCriticalSurfaceFirelineIntensity_) / surfaceFireHeatPerUnitArea_;
-}
-
-void Crown::calculateCrownCriticalFireSpreadRate()
-{
-    // Convert canopy bulk density to Kg/m3
-    double convertedCanopyBulkDensity = crownInputs_.getCanopyBulkDensity(DensityUnits::KilogramsPerCubicMeter);
-    crownCriticalFireSpreadRate_ = (convertedCanopyBulkDensity < 1e-07) ? 0.00 : (3.0 / convertedCanopyBulkDensity);
-
-    // Convert spread rate from m/min to ft/min
-    crownCriticalFireSpreadRate_ = SpeedUnits::toBaseUnits(crownCriticalFireSpreadRate_, SpeedUnits::MetersPerMinute);
-}
-
-void Crown::calculateCrownFireActiveRatio()
-{
-    crownFireActiveRatio_ = (crownCriticalFireSpreadRate_ < 1e-07)
-        ? (0.00)
-        : (crownFireSpreadRate_ / crownCriticalFireSpreadRate_);
 }
 
 void Crown::calculateWindSpeedAtTwentyFeet()
@@ -593,61 +289,6 @@ void Crown::calculateWindSpeedAtTwentyFeet()
         double windSpeedAtTenMeters = surfaceFuel_.getWindSpeed(SpeedUnits::FeetPerMinute, windHeightInputMode);
         windSpeedAtTwentyFeet_ = windSpeedUtility.windSpeedAtTwentyFeetFromTenMeter(windSpeedAtTenMeters);
     }
-}
-
-void Crown::calculateCrowningSurfaceFireRateOfSpread()
-{
-    Surface surfaceTemp = surfaceFuel_; // Remember state to undo side-effects of this method
-    surfaceFuel_.setWindSpeed(crownFireActiveWindSpeed_, SpeedUnits::FeetPerMinute, WindHeightInputMode::TwentyFoot);
-    surfaceFuel_.doSurfaceRunInDirectionOfMaxSpread(); // Do crown run with crowning fire active wind speed
-    crowningSurfaceFireRos_ = surfaceFuel_.getSpreadRate(SpeedUnits::FeetPerMinute);
-    surfaceFuel_ = surfaceTemp; // Restore state
-}
-
-void Crown::calculateFireTypeRothermel()
-{
-    fireType_ = FireType::Surface;
-    isActiveCrownFire_ = false;
-    isPassiveCrownFire_ = false;
-    isSurfaceFire_ = true;
-
-    // If the fire CAN NOT transition to the crown ...
-    if (crownFireTransitionRatio_ < 1.0)
-    {
-        if (crownFireActiveRatio_ < 1.0)
-        {
-            fireType_ = FireType::Surface; // Surface fire
-        }
-        else // crownFireActiveRatio_ >= 1.0 
-        {
-            fireType_ = FireType::ConditionalCrownFire; // Conditional crown fire
-        }
-    }
-    // If the fire CAN transition to the crown ...
-    else // crownFireTransitionRatio_ >= 1.0 )
-    {
-        if (crownFireActiveRatio_ < 1.0)
-        {
-            fireType_ = FireType::Torching; // Torching
-            isPassiveCrownFire_ = true;
-            isSurfaceFire_ = false;
-        }
-        else // crownFireActiveRatio_ >= 1.0
-        {
-            fireType_ = FireType::Crowning; // Crowning
-            isActiveCrownFire_ = true;
-            isSurfaceFire_ = false;
-        }
-    }
-}
-
-void Crown::calculateFireTypeScottAndReinhardt()
-{
-    // Final fire type
-    isSurfaceFire_ = fireType_ == FireType::Surface || fireType_ == FireType::ConditionalCrownFire;
-    isPassiveCrownFire_ = fireType_ == FireType::Torching;
-    isActiveCrownFire_ = fireType_ == FireType::Crowning;
-    isCrownFire_ = isActiveCrownFire_ || isPassiveCrownFire_;
 }
 
 void Crown::updateCrownInputs(int fuelModelNumber, double moistureOneHour, double moistureTenHour, double moistureHundredHour,

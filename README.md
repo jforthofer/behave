@@ -30,8 +30,8 @@ make test_mortality
 
 ## In-memory grids
 
-Link your C++14 application with the CMake target `behave_core`. The surface
-grid computes maximum spread for one fuel model per cell.
+Link your C++14 application with the CMake target `behave_core`. The CPU surface
+grid supports mixed fuel types and optional directional results.
 Each cell is independent. It does not propagate a fire front over time.
 
 ```sh
@@ -109,7 +109,7 @@ determine the outcome.
 
 | Method | Calculation and input conventions |
 | --- | --- |
-| `runSurface` | Maximum spread, direction, flame length and fireline intensity for a single fuel model per cell. |
+| `runSurface` | Maximum spread and heading, optional directional spread, flame lengths, intensities and western aspen mortality. |
 | `runCrown` | Rothermel or Scott and Reinhardt. Supply 20-foot or 10-meter wind, canopy base height in canopy height units, positive canopy bulk density (default kg/m³) and foliar moisture in moisture units. |
 | `runFireSize` | Surface or crown ellipse dimensions, area and perimeter at the given elapsed time. Use effective wind and forward spread rate. |
 | `runSpot` | Flat and mountainous spotting distances from a burning pile, surface fire, torching trees or active crown. Use 20-foot wind. Select one source per call. |
@@ -142,6 +142,83 @@ crown.status = status.data();
 grid.runCrown(shape, canopy, crown, options);
 ```
 
-The grid API currently covers the calculations listed above. Two-fuel
-surface runs, specialized vegetation inputs, directional surface spread,
-and GPU execution remain outside this implementation.
+### Directional spread and specialized fuels on the CPU
+
+To request both maximum and directional spread, add these lines before the
+surface call in the first example. Bearings are degrees in the input orientation.
+The default direction mode is `FromIgnitionPoint`.
+
+```cpp
+std::vector<double> directional(shape.cellCount());
+in.directionOfInterest = 90.0;
+in.directionMode = SurfaceFireSpreadDirectionMode::FromPerimeter;
+out.directionalSpreadRate = directional.data();
+```
+
+You can also supply a bearing array and request `directionalFirelineIntensity`
+or `directionalFlameLength` independently. Each uses the same units as its
+maximum-spread counterpart.
+
+Set `in.fuelType` to one `SurfaceFuelType` or a row-major array of types.
+Supply common moisture, wind, slope and canopy inputs for every active cell.
+Each cell reads only the fields for its selected fuel.
+
+| SurfaceFuelType | Additional inputs |
+| --- | --- |
+| Standard (default) | `fuelModelNumber` |
+| TwoFuel | `fuelModelNumber`, `twoFuel.secondFuelModelNumber`, `twoFuel.firstFuelCoverage`. Select Arithmetic (default), Harmonic or TwoDimensional with `twoFuel.method`. |
+| Chaparral | `chaparral.depth`, `deadFraction` (fraction) and `totalLoad`. To infer load, set `mode` to `FuelLoadFromDepthAndChaparralType` and `type` to Chamise or MixedBrush. |
+| PalmettoGallberry | `palmetto.ageOfRough`, `understoryHeight`, `coverage` and `overstoryBasalArea` |
+| WesternAspen | `aspen.model` (1–5), `curing`, `dbh` and `severity`. Optional `out.aspenMortality` gives a fraction and NaN outside successful aspen cells. |
+
+Crown grids require the default scalar Standard fuel type. The other CPU
+modules compute scalar-only inputs once and copy results to active cells.
+Containment workers also reuse results for up to 256 exact report rates per
+call when resources and every other input are scalar. Crown spotting reuses
+the flat distance when tree height, intensity and wind repeat, applying the
+terrain correction separately for each cell.
+
+### Surface and crown execution
+
+The point and grid paths share the spread and crown equations in
+`surfaceCompute.h` and `crownCompute.h`. For each grid call, each CPU worker
+caches the most recent fuel-bed calculation per fuel model. A change to any
+of the five moisture values triggers recalculation, including dynamic fuel
+load transfer. Changes to wind, terrain and canopy are evaluated per cell.
+Workers release their caches when the call returns, so custom models can
+be changed between calls. The benchmark includes a continuously varying
+moisture field to measure the cost when no calculations can be reused.
+
+### Optional OpenMP target execution
+
+`runSurface` and `runCrown` also accept `ExecutionBackend::OpenMPTarget`.
+This experimental backend uses OpenMP target directives. An accelerator
+requires an offload-capable compiler, its device runtime and compiler flags
+for the intended device. Configure those through your CMake toolchain or
+C++ flags at configure time. The default build leaves this backend off.
+
+```sh
+cmake -S . -B ../behave-build/target -DCMAKE_BUILD_TYPE=Release \
+    -DBEHAVE_ENABLE_OPENMP=ON -DBEHAVE_ENABLE_OPENMP_TARGET=ON \
+    -DBEHAVE_BUILD_BENCHMARKS=ON
+cmake --build ../behave-build/target --parallel 4
+OMP_TARGET_OFFLOAD=DISABLED ../behave-build/target/testGrid
+```
+
+Use `BehaveGrid::hasOpenMPTarget()` to check whether the backend was compiled
+and `BehaveGrid::targetDeviceCount()` to check how many devices the runtime
+reports. The runtime can fall back to the host. On an accelerator system,
+require offloading for validation and benchmarking with the following commands.
+
+```sh
+OMP_TARGET_OFFLOAD=MANDATORY ../behave-build/target/testGrid
+OMP_TARGET_OFFLOAD=MANDATORY ../behave-build/target/benchmarkGrid
+```
+
+For example, select target execution for the crown example above with
+`options.backend = ExecutionBackend::OpenMPTarget;` before calling
+`runCrown`. Host workers validate inputs, prepare fuel and canopy data, and
+convert units. The target computes spread and fire behavior. Each call
+allocates staging buffers and transfers prepared cells and results.
+`numThreads` controls host preparation. Other modules reject target execution.
+The benchmark includes staging and transfers in the reported wall time.
