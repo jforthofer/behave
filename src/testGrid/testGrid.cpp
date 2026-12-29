@@ -207,6 +207,46 @@ void testCrown(const FuelModels& fuels, const BehaveGrid& grid, ExecutionOptions
         }
     }
 
+    if (options.backend != ExecutionBackend::OpenMPTarget)
+    {
+        const double directions[] = {360, 90, 0, 0, 45, 361, 270, 0};
+        double values[5][8];
+        FireType::FireTypeEnum actualTypes[8];
+        CellStatus actualStatus[8];
+        CrownGridOutputs actual{values[0], values[1], values[2], values[3], values[4], actualTypes, actualStatus};
+        actual.spreadRateUnits = out.spreadRateUnits;
+        const double* expected[] = {rates, flame, intensity, surface, crown};
+        for (auto method : {CrownMethod::Rothermel, CrownMethod::ScottAndReinhardt})
+        for (auto height : {WindHeightInputMode::TwentyFoot, WindHeightInputMode::TenMeter})
+        {
+            auto scenario = in;
+            scenario.method = method;
+            scenario.windHeight = height;
+            if (height == WindHeightInputMode::TenMeter)
+                scenario.windAdjustment = WindAdjustmentFactorCalculationMethod::UseCrownRatio;
+            scenario.windSpeed = -1;
+            const auto prepared = grid.prepareCrown({2, 4}, scenario, options);
+            for (int step = 0; step < 3; ++step)
+            {
+                scenario.windSpeed = step == 1 ? GridField<double>(0.0) : GridField<double>(wind);
+                scenario.windDirection = step == 0 ? GridField<double>(directions) : GridField<double>(0.0);
+                grid.runCrown({2, 4}, scenario, out);
+                prepared.run(scenario.windSpeed, scenario.windDirection, actual, options);
+                for (int i = 0; i < 8; ++i)
+                {
+                    check(actualStatus[i] == status[i], "prepared crown status");
+                    if (status[i] == CellStatus::Success)
+                        check(actualTypes[i] == types[i], "prepared crown fire type");
+                    for (int j = 0; j < 5; ++j)
+                    {
+                        if (std::isnan(expected[j][i])) check(std::isnan(values[j][i]), "missing crown output");
+                        else checkNear(values[j][i], expected[j][i], "prepared crown output");
+                    }
+                }
+            }
+        }
+    }
+
     // A fresh worker has no previous fuel bed to compute a midflame factor from.
     // The supplied above-canopy wind must still drive the first cell.
     in.method = CrownMethod::ScottAndReinhardt;
@@ -540,6 +580,149 @@ void testFireSize(const BehaveGrid& grid, ExecutionOptions options)
     }
 }
 
+void testWeatherUpdates(const BehaveGrid& grid, ExecutionOptions options)
+{
+    const GridShape shape{2, 4};
+    const int models[] = {101, 124, 10, 99, 0, 1, 145, 101};
+    const unsigned char mask[] = {1, 1, 1, 1, 1, 1, 1, 0};
+    for (auto method : {CrownMethod::Rothermel, CrownMethod::ScottAndReinhardt})
+    {
+        double one[] = {.06, .06, .06, .06, .06, -1, .06, .06};
+        double live[] = {.5, .5, .5, .5, .5, .5, .5, .5};
+        double foliar[] = {1, 1, 1, 1, 1, 1, -1, 1};
+        CrownGridInputs in;
+        in.method = method;
+        in.activeMask = mask;
+        in.fuelModelNumber = models;
+        in.moistureOneHour = one;
+        in.moistureTenHour = .07;
+        in.moistureHundredHour = .08;
+        in.moistureLiveHerbaceous = live;
+        in.moistureLiveWoody = .90;
+        in.moistureFoliar = foliar;
+        in.windSpeed = 18;
+        in.canopyHeight = 50;
+        in.canopyCover = .5;
+        in.canopyBaseHeight = 5;
+        in.canopyBulkDensity = .2;
+        auto surface = grid.prepareSurface(shape, in, options);
+        auto crown = grid.prepareCrown(shape, in, options);
+        const auto original = surface;
+        double expected[5][8], actual[5][8];
+        CellStatus status[8], reference[8];
+        FireType::FireTypeEnum types[8], expectedTypes[8];
+        SurfaceGridOutputs s{actual[0], actual[1], actual[2], actual[3], status};
+        SurfaceGridOutputs sr{expected[0], expected[1], expected[2], expected[3], reference};
+        CrownGridOutputs c{actual[0], actual[1], actual[2], actual[3], actual[4], types, status};
+        CrownGridOutputs cr{expected[0], expected[1], expected[2], expected[3], expected[4], expectedTypes, reference};
+        auto compare = [&](int count) {
+            for (int i = 0; i < 8; ++i)
+            {
+                check(status[i] == reference[i], "weather cell status");
+                if (count == 5 && status[i] == CellStatus::Success)
+                    check(types[i] == expectedTypes[i], "weather fire type");
+                for (int j = 0; j < count; ++j)
+                {
+                    if (std::isnan(expected[j][i])) check(std::isnan(actual[j][i]), "missing weather result");
+                    else checkNear(actual[j][i], expected[j][i], "weather update result");
+                }
+            }
+        };
+        grid.runSurface(shape, in, sr);
+        const double initial = expected[0][0];
+        for (int step = 0; step < 9; ++step)
+        {
+            switch (step)
+            {
+            case 1: one[5] = .05; foliar[6] = .9; break;
+            case 2: live[0] = .95; one[1] = .03; break;
+            case 3: foliar[2] = 2.5; break;
+            case 4: in.moistureTenHour = .12; break;
+            case 5: in.moistureHundredHour = .18; break;
+            case 6: in.moistureLiveWoody = .45; in.windSpeed = 9; break;
+            case 7: one[3] = -1; one[1] = std::numeric_limits<double>::quiet_NaN(); break;
+            case 8:
+                in.moistureUnits = FractionUnits::Percent;
+                in.moistureOneHour = 6;
+                in.moistureTenHour = 7;
+                in.moistureHundredHour = 8;
+                in.moistureLiveHerbaceous = 50;
+                in.moistureLiveWoody = 90;
+                in.moistureFoliar = 100;
+                break;
+            }
+            grid.runSurface(shape, in, sr);
+            surface.runWeather(in, s, options);
+            compare(4);
+            grid.runCrown(shape, in, cr);
+            crown.runWeather(in, c, options);
+            compare(5);
+            crown.run(in.windSpeed, in.windDirection, c, options);
+            compare(5);
+        }
+        original.run(18, 0, s, options);
+        checkNear(actual[0][0], initial, "independent weather snapshot");
+        check(status[5] == CellStatus::InvalidInput, "original moisture preserved");
+    }
+}
+
+void testWindUpdates(const BehaveGrid& grid, ExecutionOptions options)
+{
+    const GridShape shape{2, 4};
+    const int models[] = {124, 101, 99, 0, 1, 145, 124, 124};
+    const unsigned char mask[] = {1, 1, 1, 1, 0, 1, 1, 1};
+    const double moisture[] = {.04, .07, .08, .09, .1, .11, .12, .13};
+    const double speeds[] = {5, 10, 0, 2, -1, -1, 7, 3};
+    const double bearings[] = {360, 90, 45, 0, 0, 0, 361, 250};
+    SurfaceGridInputs in;
+    in.fuelModelNumber = models;
+    in.activeMask = mask;
+    in.moistureOneHour = moisture;
+    in.moistureTenHour = .07;
+    in.moistureHundredHour = .08;
+    in.moistureLiveHerbaceous = .6;
+    in.moistureLiveWoody = .9;
+    in.slope = 20;
+    in.aspect = 95;
+    in.canopyHeight = 50;
+    in.canopyCover = .5;
+    in.crownRatio = .4;
+    in.windSpeedUnits = SpeedUnits::KilometersPerHour;
+    double actual[4][8], expected[4][8];
+    CellStatus status[8], reference[8];
+    SurfaceGridOutputs out{actual[0], actual[1], actual[2], actual[3], status};
+    SurfaceGridOutputs direct{expected[0], expected[1], expected[2], expected[3], reference};
+    for (auto height : {WindHeightInputMode::TenMeter, WindHeightInputMode::TwentyFoot,
+                        WindHeightInputMode::DirectMidflame})
+    {
+        in.windHeight = height;
+        in.windSpeed = -1;
+        auto prepared = [&] {
+            int temporary[8];
+            for (int i = 0; i < 8; ++i) temporary[i] = models[i];
+            auto snapshot = in;
+            snapshot.fuelModelNumber = temporary;
+            return grid.prepareSurface(shape, snapshot, options);
+        }();
+        for (int step = 0; step < 2; ++step)
+        {
+            in.windSpeed = step ? GridField<double>(12) : GridField<double>(speeds);
+            in.windDirection = step ? GridField<double>(135) : GridField<double>(bearings);
+            grid.runSurface(shape, in, direct);
+            prepared.run(in.windSpeed, in.windDirection, out, options);
+            for (int i = 0; i < 8; ++i)
+            {
+                check(status[i] == reference[i], "wind update status");
+                for (int j = 0; j < 4; ++j)
+                {
+                    if (std::isnan(expected[j][i])) check(std::isnan(actual[j][i]), "missing wind result");
+                    else checkNear(actual[j][i], expected[j][i], "wind update output");
+                }
+            }
+        }
+    }
+}
+
 void testPreparedFuel(ExecutionOptions options)
 {
     FuelModels fuels;
@@ -743,6 +926,8 @@ int main()
     catch (const std::overflow_error&) {}
     auto testModules = [&](ExecutionOptions options) {
         testExtendedSurface(fuels, grid, options);
+        testWeatherUpdates(grid, options);
+        testWindUpdates(grid, options);
         testPreparedFuel(options);
         testCrown(fuels, grid, options);
         testTools(grid, options);

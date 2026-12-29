@@ -2,6 +2,7 @@
 #define BEHAVE_GRID_H
 
 #include <cstddef>
+#include <memory>
 #include <type_traits>
 #include "behaveUnits.h"
 #include "surfaceInputEnums.h"
@@ -347,6 +348,43 @@ struct ExecutionOptions
     int numThreads = 0; // zero uses the OpenMP runtime default
 };
 
+// CPU snapshot for repeated standard-fuel maximum spread runs.
+// Wind speed units, height and direction convention are fixed at preparation.
+class PreparedSurfaceGrid
+{
+public:
+    void run(GridField<double> windSpeed, GridField<double> windDirection,
+        const SurfaceGridOutputs& outputs, ExecutionOptions options = {}) const;
+    // Read wind and moisture from this step. Other inputs remain fixed.
+    void runWeather(const SurfaceGridInputs& weather, const SurfaceGridOutputs& outputs,
+        ExecutionOptions options = {});
+    std::size_t storageBytes() const;
+
+private:
+    friend class BehaveGrid;
+    struct Data;
+    explicit PreparedSurfaceGrid(const std::shared_ptr<Data>& data) : data_(data) {}
+    std::shared_ptr<Data> data_;
+};
+
+// CPU snapshot with a fixed crown method and canopy.
+class PreparedCrownGrid
+{
+public:
+    void run(GridField<double> windSpeed, GridField<double> windDirection,
+        const CrownGridOutputs& outputs, ExecutionOptions options = {}) const;
+    // Read wind and moisture from this step. Other inputs remain fixed.
+    void runWeather(const CrownGridInputs& weather, const CrownGridOutputs& outputs,
+        ExecutionOptions options = {});
+    std::size_t storageBytes() const;
+
+private:
+    friend class BehaveGrid;
+    struct Data;
+    explicit PreparedCrownGrid(const std::shared_ptr<Data>& data) : data_(data) {}
+    std::shared_ptr<Data> data_;
+};
+
 class BehaveGrid
 {
 public:
@@ -358,8 +396,13 @@ public:
     // Compiled target support and runtime device discovery are independent.
     static bool hasOpenMPTarget();
     static int targetDeviceCount();
+    // Copies static inputs into computed records. Wind arrays are ignored.
+    PreparedSurfaceGrid prepareSurface(GridShape shape, const SurfaceGridInputs& inputs,
+        ExecutionOptions options = {}) const;
     void runSurface(GridShape shape, const SurfaceGridInputs& inputs,
         const SurfaceGridOutputs& outputs, ExecutionOptions options = {}) const;
+    PreparedCrownGrid prepareCrown(GridShape shape, const CrownGridInputs& inputs,
+        ExecutionOptions options = {}) const;
     void runCrown(GridShape shape, const CrownGridInputs& inputs,
         const CrownGridOutputs& outputs, ExecutionOptions options = {}) const;
     void runIgnite(GridShape shape, const IgniteGridInputs& inputs,

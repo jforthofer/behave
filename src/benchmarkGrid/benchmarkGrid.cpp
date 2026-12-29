@@ -141,6 +141,81 @@ int main()
         if (!verify()) return 1;
     }
 
+    auto prepared = grid.prepareSurface(shape, in);
+    std::cout << "Prepared surface storage " << prepared.storageBytes() << " bytes\n";
+    benchmark("Surface preparation", n, [&] { grid.prepareSurface(shape, in); });
+    auto windUpdates = [&](ExecutionOptions options) {
+        in.windDirection = 0.0;
+        benchmark("Direct wind update", n, [&] {
+            in.windDirection = std::fmod(in.windDirection[0] + 15, 360.0);
+            grid.runSurface(shape, in, out, options);
+        });
+        baseline = rates;
+        prepared.run(in.windSpeed, in.windDirection, out, options);
+        if (!verify()) return false;
+        in.windDirection = 0.0;
+        benchmark("Prepared wind update", n, [&] {
+            in.windDirection = std::fmod(in.windDirection[0] + 15, 360.0);
+            prepared.run(in.windSpeed, in.windDirection, out, options);
+        });
+        return true;
+    };
+    std::cout << "Wind updates serial\n";
+    if (!windUpdates({})) return 1;
+    if (BehaveGrid::hasOpenMP())
+    {
+        std::cout << "Wind updates OpenMP (4 threads)\n";
+        if (!windUpdates({ExecutionBackend::OpenMP, 4})) return 1;
+    }
+
+    auto weatherUpdates = [&](auto& snapshot, auto& weather, auto& outputs) {
+        benchmark("Static moisture serial", n, [&] { snapshot.runWeather(weather, outputs); });
+        for (auto stride : {100, 1})
+        {
+            bool wetter = false;
+            benchmark(stride == 100 ? "1% changed serial" : "100% changed serial", n, [&] {
+                wetter = !wetter;
+                for (std::size_t i = 0; i < n; i += stride)
+                    moisture[i] = (wetter ? .05 : .04) + .10 * i / n;
+                snapshot.runWeather(weather, outputs);
+            });
+        }
+    };
+    std::cout << "Surface weather updates\n";
+    weatherUpdates(prepared, in, out);
+    canopy.moistureOneHour = moisture.data();
+    for (auto method : {CrownMethod::Rothermel, CrownMethod::ScottAndReinhardt})
+    {
+        canopy.method = method;
+        std::cout << (method == CrownMethod::Rothermel ? "Rothermel" : "Scott and Reinhardt") << '\n';
+        auto snapshot = grid.prepareCrown(shape, canopy);
+        std::cout << "Prepared crown storage " << snapshot.storageBytes() << " bytes\n";
+        benchmark("Crown preparation", n, [&] { grid.prepareCrown(shape, canopy); });
+        auto updateCrown = [&](ExecutionOptions options) {
+            result.finalSpreadRate = baseline.data();
+            canopy.windDirection = 0.0;
+            benchmark("Direct crown update", n, [&] {
+                canopy.windDirection = canopy.windDirection[0] + 15;
+                grid.runCrown(shape, canopy, result, options);
+            });
+            result.finalSpreadRate = rates.data();
+            canopy.windDirection = 0.0;
+            benchmark("Prepared crown update", n, [&] {
+                canopy.windDirection = canopy.windDirection[0] + 15;
+                snapshot.run(canopy.windSpeed, canopy.windDirection, result, options);
+            });
+            return verify();
+        };
+        std::cout << "Crown updates serial\n";
+        if (!updateCrown({})) return 1;
+        if (BehaveGrid::hasOpenMP())
+        {
+            std::cout << "Crown updates OpenMP (4 threads)\n";
+            if (!updateCrown({ExecutionBackend::OpenMP, 4})) return 1;
+        }
+        weatherUpdates(snapshot, canopy, result);
+    }
+
     // Additional CPU workloads. Species and resource schedules are shared
     // across cells, while tree diameters and report rates vary.
     std::vector<double> diameters(n);

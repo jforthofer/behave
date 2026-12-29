@@ -56,27 +56,7 @@ FuelModels& FuelModels::operator=(const FuelModels& rhs)
 
 void FuelModels::memberwiseCopyAssignment(const FuelModels& rhs)
 {
-    FuelModelVector_.resize(rhs.FuelModelVector_.size());
-    for (unsigned int i = 0; i < rhs.FuelModelVector_.size(); i++)
-    {
-        FuelModelVector_[i].fuelModelNumber_ = rhs.FuelModelVector_[i].fuelModelNumber_;
-        FuelModelVector_[i].code_ = rhs.FuelModelVector_[i].code_;
-        FuelModelVector_[i].name_ = rhs.FuelModelVector_[i].name_;
-        FuelModelVector_[i].fuelbedDepth_ = rhs.FuelModelVector_[i].fuelbedDepth_;
-        FuelModelVector_[i].moistureOfExtinctionDead_ = rhs.FuelModelVector_[i].moistureOfExtinctionDead_;
-        FuelModelVector_[i].heatOfCombustionDead_ = rhs.FuelModelVector_[i].heatOfCombustionDead_;
-        FuelModelVector_[i].heatOfCombustionLive_ = rhs.FuelModelVector_[i].heatOfCombustionLive_;
-        FuelModelVector_[i].fuelLoadOneHour_ = rhs.FuelModelVector_[i].fuelLoadOneHour_;
-        FuelModelVector_[i].fuelLoadTenHour_ = rhs.FuelModelVector_[i].fuelLoadTenHour_;
-        FuelModelVector_[i].fuelLoadHundredHour_ = rhs.FuelModelVector_[i].fuelLoadHundredHour_;
-        FuelModelVector_[i].fuelLoadLiveHerbaceous_ = rhs.FuelModelVector_[i].fuelLoadLiveHerbaceous_;
-        FuelModelVector_[i].fuelLoadLiveWoody_ = rhs.FuelModelVector_[i].fuelLoadLiveWoody_;
-        FuelModelVector_[i].savrOneHour_ = rhs.FuelModelVector_[i].savrOneHour_;
-        FuelModelVector_[i].savrLiveHerbaceous_ = rhs.FuelModelVector_[i].savrLiveHerbaceous_;
-        FuelModelVector_[i].savrLiveWoody_ = rhs.FuelModelVector_[i].savrLiveWoody_;
-        FuelModelVector_[i].isReserved_ = rhs.FuelModelVector_[i].isReserved_;
-        FuelModelVector_[i].isDefined_ = rhs.FuelModelVector_[i].isDefined_;
-    }
+    FuelModelVector_ = rhs.FuelModelVector_;
 }
 
 FuelModels::~FuelModels()

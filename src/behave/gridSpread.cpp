@@ -155,11 +155,16 @@ inline CrownCellResult compute(const CrownCell& cell)
 #pragma omp end declare target
 #endif
 
+double windSpeed(double speed, SpeedUnits::SpeedUnitsEnum units, WindHeightInputMode::WindHeightInputModeEnum height)
+{
+    const double wind = SpeedUnits::toBaseUnits(speed, units);
+    return height == WindHeightInputMode::TenMeter ?
+        WindSpeedUtility().windSpeedAtTwentyFeetFromTenMeter(wind) : wind;
+}
+
 double windSpeed(const SurfaceGridInputs& in, std::size_t i)
 {
-    const double wind = SpeedUnits::toBaseUnits(in.windSpeed[i], in.windSpeedUnits);
-    return in.windHeight == WindHeightInputMode::TenMeter ?
-        WindSpeedUtility().windSpeedAtTwentyFeetFromTenMeter(wind) : wind;
+    return windSpeed(in.windSpeed[i], in.windSpeedUnits, in.windHeight);
 }
 
 SpreadInputs environment(const SurfaceGridInputs& in, std::size_t i, double midflame)
@@ -176,6 +181,13 @@ double adjustment(const SurfaceGridInputs& in, double depth, std::size_t i,
     WindAjustmentFactor factor;
     return useRatio ? factor.calculateWindAdjustmentFactorWithCrownRatio(cover, height, ratio, depth) :
         factor.calculateWindAdjustmentFactorWithoutCrownRatio(cover, height, depth);
+}
+
+double surfaceAdjustment(const SurfaceGridInputs& in, double depth, std::size_t i)
+{
+    if (in.windHeight == WindHeightInputMode::DirectMidflame) return 1.0;
+    return adjustment(in, depth, i, LengthUnits::toBaseUnits(in.canopyHeight[i], in.canopyHeightUnits),
+        FractionUnits::toBaseUnits(in.crownRatio[i], in.crownRatioUnits), true);
 }
 
 template<class Cell, class Prepare, class Store>
@@ -423,6 +435,146 @@ void runExtendedSurface(const FuelModels& fuels, GridShape shape, const SurfaceG
         }, fuels);
 }
 
+void storeSurface(const SurfaceGridOutputs& out, std::size_t i, const SurfaceResult& result)
+{
+    if (out.spreadRate) out.spreadRate[i] = SpeedUnits::fromBaseUnits(result.rate, out.spreadRateUnits);
+    if (out.flameLength) out.flameLength[i] = LengthUnits::fromBaseUnits(result.flame, out.flameLengthUnits);
+    if (out.firelineIntensity)
+        out.firelineIntensity[i] = FirelineIntensityUnits::fromBaseUnits(result.intensity, out.intensityUnits);
+    if (out.directionOfMaxSpread) out.directionOfMaxSpread[i] = result.direction;
+}
+}
+
+namespace
+{
+// Keep invalid weather separate from static cell status so later steps can recover.
+struct MoistureState
+{
+    int model = 0;
+    std::array<double, 5> last{};
+    FractionUnits::FractionUnitsEnum units = FractionUnits::Fraction;
+    bool valid = false;
+
+    void update(FuelCache& cache, const SurfaceGridInputs& in, std::size_t i,
+        PreparedFuel& fuel, PreparedFuel* model10 = nullptr)
+    {
+        const std::array<double, 5> next{{in.moistureOneHour[i], in.moistureTenHour[i],
+            in.moistureHundredHour[i], in.moistureLiveHerbaceous[i], in.moistureLiveWoody[i]}};
+        if (valid && units == in.moistureUnits && last == next) return;
+        valid = std::all_of(next.begin(), next.end(), nonnegative);
+        if (!valid) return;
+        last = next;
+        units = in.moistureUnits;
+        if (!model) return; // Nonburnable cells still validate moisture.
+        fuel = cache.get(model, in, i);
+        if (model10) *model10 = cache.get(10, in, i);
+    }
+};
+
+struct CrownMoisture
+{
+    MoistureState surface;
+    double height = 0, base = 0, foliar = -1;
+
+    void update(FuelCache& cache, const CrownGridInputs& in, std::size_t i, CrownCell& cell)
+    {
+        surface.update(cache, in, i, cell.fuel, &cell.model10);
+        if (!surface.model) return;
+        const double next = FractionUnits::toBaseUnits(in.moistureFoliar[i], in.moistureUnits);
+        if (foliar == next) return;
+        foliar = next;
+        if (nonnegative(foliar))
+            cell.canopy = prepareCanopy(height, base, cell.canopy.density, foliar);
+    }
+};
+
+void validatePreparedOutputs(const SurfaceGridOutputs& out)
+{
+    if (out.directionalSpreadRate || out.directionalFirelineIntensity || out.directionalFlameLength || out.aspenMortality)
+        throw std::invalid_argument("Prepared surface grids support maximum spread outputs only");
+}
+
+// Validate the static fields independently of the first weather sample.
+void clearWeather(SurfaceGridInputs& in)
+{
+    in.windSpeed = in.windDirection = 0.0;
+    in.moistureOneHour = in.moistureTenHour = in.moistureHundredHour = 0.0;
+    in.moistureLiveHerbaceous = in.moistureLiveWoody = 0.0;
+}
+}
+
+struct PreparedSurfaceGrid::Data
+{
+    struct Cell
+    {
+        PreparedFuel fuel;
+        MoistureState moisture;
+        SpreadInputs environment;
+        double adjustment;
+        CellStatus status;
+    };
+    explicit Data(const FuelModels& table) : fuels(table) {}
+    FuelModels fuels;
+    GridShape shape;
+    SpeedUnits::SpeedUnitsEnum units;
+    WindHeightInputMode::WindHeightInputModeEnum height;
+    std::vector<Cell> cells;
+};
+
+PreparedSurfaceGrid BehaveGrid::prepareSurface(GridShape shape, const SurfaceGridInputs& inputs,
+    ExecutionOptions options) const
+{
+    if (!inputs.fuelType.isConstant() || inputs.fuelType[0] != SurfaceFuelType::Standard)
+        throw std::invalid_argument("Prepared surface grids require scalar Standard fuel type");
+    auto data = std::make_shared<PreparedSurfaceGrid::Data>(fuels_);
+    data->shape = shape;
+    data->units = inputs.windSpeedUnits;
+    data->height = inputs.windHeight;
+    data->cells.resize(shape.cellCount());
+    auto in = inputs;
+    clearWeather(in);
+    runGrid<FuelCache>(shape, options, nullptr, nullptr, {},
+        [&](FuelCache& cache, std::size_t i) {
+            auto& cell = data->cells[i];
+            double depth;
+            cell.status = in.activeMask && !in.activeMask[i] ? CellStatus::Masked : cache.check(in, i, depth);
+            if (cell.status == CellStatus::Success) cell.moisture.model = in.fuelModelNumber[i];
+            if (cell.status == CellStatus::Success || cell.status == CellStatus::Nonburnable)
+                cell.moisture.update(cache, inputs, i, cell.fuel);
+            if (cell.status != CellStatus::Success) return cell.status;
+            cell.environment = environment(in, i, 0.0);
+            cell.adjustment = surfaceAdjustment(in, depth, i);
+            return cell.status;
+        }, fuels_);
+    return PreparedSurfaceGrid(data);
+}
+
+std::size_t PreparedSurfaceGrid::storageBytes() const
+{
+    return sizeof(Data) + data_->cells.capacity() * sizeof(Data::Cell);
+}
+
+void PreparedSurfaceGrid::run(GridField<double> speed, GridField<double> direction,
+    const SurfaceGridOutputs& out, ExecutionOptions options) const
+{
+    validatePreparedOutputs(out);
+    struct Worker {};
+    runGrid<Worker>(data_->shape, options, nullptr, out.status,
+        {out.spreadRate, out.flameLength, out.firelineIntensity, out.directionOfMaxSpread},
+        [&](Worker&, std::size_t i) {
+            const auto& cell = data_->cells[i];
+            if (cell.status == CellStatus::Masked) return cell.status;
+            if (!nonnegative(speed[i]) || !nonnegative(direction[i]) || direction[i] > 360)
+                return CellStatus::InvalidInput;
+            if (!cell.moisture.valid) return CellStatus::InvalidInput;
+            if (cell.status != CellStatus::Success) return cell.status;
+            auto env = cell.environment;
+            env.midflameWind = windSpeed(speed[i], data_->units, data_->height) * cell.adjustment;
+            env.windDirection = direction[i] == 360 ? 0.0 : direction[i];
+            storeSurface(out, i, compute(SurfaceCell{cell.fuel, env,
+                out.directionOfMaxSpread != nullptr, out.flameLength != nullptr}));
+            return CellStatus::Success;
+        });
 }
 
 void BehaveGrid::runSurface(GridShape shape, const SurfaceGridInputs& in,
@@ -444,77 +596,199 @@ void BehaveGrid::runSurface(GridShape shape, const SurfaceGridInputs& in,
             double depth;
             const auto status = cache.check(in, i, depth);
             if (status != CellStatus::Success) return status;
-            double midflame = windSpeed(in, i);
-            if (in.windHeight != WindHeightInputMode::DirectMidflame)
-            {
-                midflame *= adjustment(in, depth, i,
-                    LengthUnits::toBaseUnits(in.canopyHeight[i], in.canopyHeightUnits),
-                    FractionUnits::toBaseUnits(in.crownRatio[i], in.crownRatioUnits), true);
-            }
+            const double midflame = windSpeed(in, i) * surfaceAdjustment(in, depth, i);
             cell = {cache.get(in.fuelModelNumber[i], in, i), environment(in, i, midflame),
                 out.directionOfMaxSpread != nullptr, out.flameLength != nullptr};
             return CellStatus::Success;
         },
         [&](std::size_t i, const SurfaceResult& result) {
-            if (out.spreadRate) out.spreadRate[i] = SpeedUnits::fromBaseUnits(result.rate, out.spreadRateUnits);
-            if (out.flameLength) out.flameLength[i] = LengthUnits::fromBaseUnits(result.flame, out.flameLengthUnits);
-            if (out.firelineIntensity)
-                out.firelineIntensity[i] = FirelineIntensityUnits::fromBaseUnits(result.intensity, out.intensityUnits);
-            if (out.directionOfMaxSpread) out.directionOfMaxSpread[i] = result.direction;
+            storeSurface(out, i, result);
         });
 }
 
-void BehaveGrid::runCrown(GridShape shape, const CrownGridInputs& in,
-    const CrownGridOutputs& out, ExecutionOptions options) const
+namespace
+{
+void validateCrown(const CrownGridInputs& in)
 {
     if (!in.fuelType.isConstant() || in.fuelType[0] != SurfaceFuelType::Standard)
         throw std::invalid_argument("Crown grids require standard surface fuels");
     if (in.windHeight == WindHeightInputMode::DirectMidflame)
         throw std::invalid_argument("Crown requires 20-foot or 10-meter wind");
+}
+
+CellStatus prepareCrownCell(FuelCache& cache, const CrownGridInputs& in, std::size_t i, CrownCell& cell,
+    CrownMoisture* moisture = nullptr)
+{
+    double depth;
+    const auto status = cache.check(in, i, depth);
+    if (status != CellStatus::Success) return status;
+    if (!nonnegative(in.moistureFoliar[i]) || !nonnegative(in.canopyBaseHeight[i])
+        || in.canopyBaseHeight[i] > in.canopyHeight[i]
+        || !std::isfinite(in.canopyBulkDensity[i]) || in.canopyBulkDensity[i] <= 0)
+        return CellStatus::InvalidInput;
+    const double height = LengthUnits::toBaseUnits(in.canopyHeight[i], in.canopyHeightUnits);
+    const double base = LengthUnits::toBaseUnits(in.canopyBaseHeight[i], in.canopyHeightUnits);
+    const double wind = windSpeed(in, i);
+    double factor;
+    if (in.windAdjustment == WindAdjustmentFactorCalculationMethod::UserInput)
+    {
+        factor = in.windAdjustmentFactor[i];
+        if (!nonnegative(factor) || factor > 1) return CellStatus::InvalidInput;
+    }
+    else
+    {
+        factor = adjustment(in, depth, i, height, height > 0 ? (height - base) / height : 0.0,
+            in.windAdjustment == WindAdjustmentFactorCalculationMethod::UseCrownRatio);
+    }
+    if (moisture)
+    {
+        moisture->surface.model = in.fuelModelNumber[i];
+        moisture->height = height;
+        moisture->base = base;
+        cell.canopy.density = DensityUnits::toBaseUnits(in.canopyBulkDensity[i], in.densityUnits);
+        cell.inputs = environment(in, i, 0.0);
+        cell.adjustment = factor;
+        cell.scott = in.method == CrownMethod::ScottAndReinhardt;
+        return CellStatus::Success;
+    }
+    const auto canopy = behave::prepareCanopy(height, base,
+        DensityUnits::toBaseUnits(in.canopyBulkDensity[i], in.densityUnits),
+        FractionUnits::toBaseUnits(in.moistureFoliar[i], in.moistureUnits));
+    cell = {cache.get(in.fuelModelNumber[i], in, i), cache.get(10, in, i),
+        environment(in, i, factor * wind), canopy, wind, factor,
+        in.method == CrownMethod::ScottAndReinhardt};
+    return CellStatus::Success;
+}
+
+void storeCrown(const CrownGridOutputs& out, std::size_t i, const CrownCellResult& result)
+{
+    const auto& fire = result.finalFire;
+    if (out.finalSpreadRate) out.finalSpreadRate[i] = SpeedUnits::fromBaseUnits(fire.rate, out.spreadRateUnits);
+    if (out.finalFlameLength)
+        out.finalFlameLength[i] = LengthUnits::fromBaseUnits(fire.flame, out.flameLengthUnits);
+    if (out.finalFirelineIntensity)
+        out.finalFirelineIntensity[i] = FirelineIntensityUnits::fromBaseUnits(fire.intensity, out.intensityUnits);
+    if (out.surfaceSpreadRate)
+        out.surfaceSpreadRate[i] = SpeedUnits::fromBaseUnits(result.surfaceRate, out.spreadRateUnits);
+    if (out.crownSpreadRate)
+        out.crownSpreadRate[i] = SpeedUnits::fromBaseUnits(result.crownRate, out.spreadRateUnits);
+    if (out.fireType) out.fireType[i] = result.type;
+}
+}
+
+void BehaveGrid::runCrown(GridShape shape, const CrownGridInputs& in,
+    const CrownGridOutputs& out, ExecutionOptions options) const
+{
+    validateCrown(in);
     runSpreadGrid<CrownCell>(fuels_, shape, options, in.activeMask, out.status,
         {out.finalSpreadRate, out.finalFlameLength, out.finalFirelineIntensity,
          out.surfaceSpreadRate, out.crownSpreadRate},
         [&](FuelCache& cache, std::size_t i, CrownCell& cell) {
-            double depth;
-            const auto status = cache.check(in, i, depth);
-            if (status != CellStatus::Success) return status;
-            if (!nonnegative(in.moistureFoliar[i]) || !nonnegative(in.canopyBaseHeight[i])
-                || in.canopyBaseHeight[i] > in.canopyHeight[i]
-                || !std::isfinite(in.canopyBulkDensity[i]) || in.canopyBulkDensity[i] <= 0)
-                return CellStatus::InvalidInput;
-            const double height = LengthUnits::toBaseUnits(in.canopyHeight[i], in.canopyHeightUnits);
-            const double base = LengthUnits::toBaseUnits(in.canopyBaseHeight[i], in.canopyHeightUnits);
-            const double wind = windSpeed(in, i);
-            double factor;
-            if (in.windAdjustment == WindAdjustmentFactorCalculationMethod::UserInput)
-            {
-                factor = in.windAdjustmentFactor[i];
-                if (!nonnegative(factor) || factor > 1) return CellStatus::InvalidInput;
-            }
-            else
-            {
-                factor = adjustment(in, depth, i, height, height > 0 ? (height - base) / height : 0.0,
-                    in.windAdjustment == WindAdjustmentFactorCalculationMethod::UseCrownRatio);
-            }
-            const auto canopy = behave::prepareCanopy(height, base,
-                DensityUnits::toBaseUnits(in.canopyBulkDensity[i], in.densityUnits),
-                FractionUnits::toBaseUnits(in.moistureFoliar[i], in.moistureUnits));
-            cell = {cache.get(in.fuelModelNumber[i], in, i), cache.get(10, in, i),
-                environment(in, i, factor * wind), canopy, wind, factor,
-                in.method == CrownMethod::ScottAndReinhardt};
-            return CellStatus::Success;
+            return prepareCrownCell(cache, in, i, cell);
         },
         [&](std::size_t i, const CrownCellResult& result) {
-            const auto& fire = result.finalFire;
-            if (out.finalSpreadRate) out.finalSpreadRate[i] = SpeedUnits::fromBaseUnits(fire.rate, out.spreadRateUnits);
-            if (out.finalFlameLength)
-                out.finalFlameLength[i] = LengthUnits::fromBaseUnits(fire.flame, out.flameLengthUnits);
-            if (out.finalFirelineIntensity)
-                out.finalFirelineIntensity[i] = FirelineIntensityUnits::fromBaseUnits(fire.intensity, out.intensityUnits);
-            if (out.surfaceSpreadRate)
-                out.surfaceSpreadRate[i] = SpeedUnits::fromBaseUnits(result.surfaceRate, out.spreadRateUnits);
-            if (out.crownSpreadRate)
-                out.crownSpreadRate[i] = SpeedUnits::fromBaseUnits(result.crownRate, out.spreadRateUnits);
-            if (out.fireType) out.fireType[i] = result.type;
+            storeCrown(out, i, result);
         });
+}
+
+struct PreparedCrownGrid::Data
+{
+    explicit Data(const FuelModels& table) : fuels(table) {}
+    FuelModels fuels;
+    GridShape shape;
+    SpeedUnits::SpeedUnitsEnum units;
+    WindHeightInputMode::WindHeightInputModeEnum height;
+    std::vector<CrownCell> cells;
+    std::vector<CellStatus> statuses;
+    std::vector<CrownMoisture> moisture;
+};
+
+PreparedCrownGrid BehaveGrid::prepareCrown(GridShape shape, const CrownGridInputs& inputs,
+    ExecutionOptions options) const
+{
+    validateCrown(inputs);
+    auto data = std::make_shared<PreparedCrownGrid::Data>(fuels_);
+    data->shape = shape;
+    data->units = inputs.windSpeedUnits;
+    data->height = inputs.windHeight;
+    data->cells.resize(shape.cellCount());
+    data->statuses.resize(shape.cellCount());
+    data->moisture.resize(shape.cellCount());
+    auto in = inputs;
+    clearWeather(in);
+    in.moistureFoliar = 0.0;
+    runGrid<FuelCache>(shape, options, in.activeMask, data->statuses.data(), {},
+        [&](FuelCache& cache, std::size_t i) {
+            auto& moisture = data->moisture[i];
+            const auto status = prepareCrownCell(cache, in, i, data->cells[i], &moisture);
+            if (status == CellStatus::Success || status == CellStatus::Nonburnable)
+                moisture.update(cache, inputs, i, data->cells[i]);
+            return status;
+        }, fuels_);
+    return PreparedCrownGrid(data);
+}
+
+std::size_t PreparedCrownGrid::storageBytes() const
+{
+    return sizeof(Data) + data_->cells.capacity() * sizeof(CrownCell)
+        + data_->moisture.capacity() * sizeof(CrownMoisture)
+        + data_->statuses.capacity() * sizeof(CellStatus);
+}
+
+void PreparedCrownGrid::run(GridField<double> speed, GridField<double> direction,
+    const CrownGridOutputs& out, ExecutionOptions options) const
+{
+    struct Worker {};
+    runGrid<Worker>(data_->shape, options, nullptr, out.status,
+        {out.finalSpreadRate, out.finalFlameLength, out.finalFirelineIntensity,
+         out.surfaceSpreadRate, out.crownSpreadRate},
+        [&](Worker&, std::size_t i) {
+            const auto status = data_->statuses[i];
+            if (status == CellStatus::Masked) return status;
+            if (!nonnegative(speed[i]) || !nonnegative(direction[i]) || direction[i] > 360)
+                return CellStatus::InvalidInput;
+            const auto& moisture = data_->moisture[i];
+            if (!moisture.surface.valid || (status == CellStatus::Success && !nonnegative(moisture.foliar)))
+                return CellStatus::InvalidInput;
+            if (status != CellStatus::Success) return status;
+            auto cell = data_->cells[i];
+            cell.openWind = windSpeed(speed[i], data_->units, data_->height);
+            cell.inputs.midflameWind = cell.adjustment * cell.openWind;
+            cell.inputs.windDirection = direction[i] == 360 ? 0.0 : direction[i];
+            storeCrown(out, i, compute(cell));
+            return CellStatus::Success;
+        });
+}
+
+void PreparedSurfaceGrid::runWeather(const SurfaceGridInputs& in, const SurfaceGridOutputs& out,
+    ExecutionOptions options)
+{
+    validatePreparedOutputs(out);
+    if (in.windSpeedUnits != data_->units || in.windHeight != data_->height)
+        throw std::invalid_argument("Weather updates require the original wind units and height");
+    if (!data_.unique()) data_ = std::make_shared<Data>(*data_);
+    runGrid<FuelCache>(data_->shape, options, nullptr, nullptr, {},
+        [&](FuelCache& cache, std::size_t i) {
+            const auto status = data_->cells[i].status;
+            if (status == CellStatus::Success || status == CellStatus::Nonburnable)
+                data_->cells[i].moisture.update(cache, in, i, data_->cells[i].fuel);
+            return status;
+        }, data_->fuels);
+    run(in.windSpeed, in.windDirection, out, options);
+}
+
+void PreparedCrownGrid::runWeather(const CrownGridInputs& in, const CrownGridOutputs& out,
+    ExecutionOptions options)
+{
+    if (in.windSpeedUnits != data_->units || in.windHeight != data_->height)
+        throw std::invalid_argument("Weather updates require the original wind units and height");
+    if (!data_.unique()) data_ = std::make_shared<Data>(*data_);
+    runGrid<FuelCache>(data_->shape, options, nullptr, nullptr, {},
+        [&](FuelCache& cache, std::size_t i) {
+            const auto status = data_->statuses[i];
+            if (status == CellStatus::Success || status == CellStatus::Nonburnable)
+                data_->moisture[i].update(cache, in, i, data_->cells[i]);
+            return status;
+        }, data_->fuels);
+    run(in.windSpeed, in.windDirection, out, options);
 }

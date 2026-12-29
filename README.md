@@ -142,6 +142,75 @@ crown.status = status.data();
 grid.runCrown(shape, canopy, crown, options);
 ```
 
+### Repeated weather updates on the CPU
+
+When fuel moisture and terrain stay fixed, prepare the standard surface grid
+once. This saves fuel-bed and wind-adjustment calculations on each update.
+For example, reuse the inputs and output buffers in the first example.
+
+```cpp
+auto prepared = grid.prepareSurface(shape, in, options);
+prepared.run(in.windSpeed, in.windDirection, out, options);
+// Consume the first result before overwriting the same buffers.
+prepared.run(12.0, 90.0, out, options);
+```
+
+For crown fire, reuse the canopy inputs and crown outputs from the preceding
+crown example. Choose either Rothermel or Scott and Reinhardt at preparation.
+
+```cpp
+canopy.method = CrownMethod::ScottAndReinhardt;
+auto preparedCrown = grid.prepareCrown(shape, canopy, options);
+preparedCrown.run(canopy.windSpeed, canopy.windDirection, crown, options);
+// Save the first result before updating wind.
+preparedCrown.run(18.0, 135.0, crown, options);
+```
+
+The crown snapshot stores both fuel beds, canopy thresholds and wind adjustment
+factors. Use 20-foot or 10-meter wind. Each update recomputes fire type and
+all requested `CrownGridOutputs`. Prepare a new snapshot to change methods.
+
+#### Automatic moisture updates
+
+Use `runWeather` at every time step when moisture can change. Pass the current
+input fields, including all moisture classes, even when only one value changed.
+For example, with the default fractional moisture units and the grids above,
+
+```cpp
+std::vector<double> oneHour(shape.cellCount(), 0.06);
+in.moistureOneHour = oneHour.data();
+canopy.moistureOneHour = oneHour.data();
+oneHour[0] = 0.09;
+prepared.runWeather(in, out, options);
+canopy.moistureFoliar = 1.1;
+preparedCrown.runWeather(canopy, crown, options);
+```
+
+Each call compares the current values with the last sample at each active
+cell. Editing an array in place works. Changes in one-hour, ten-hour,
+hundred-hour, live herbaceous or live woody moisture refresh the affected
+fuel beds, including model 10 for crown runs. Changing moisture units also
+refreshes the fuel beds. A foliar-only change updates canopy thresholds
+independently. Invalid moisture can recover on the next valid sample.
+
+Both methods accept scalar or per-cell wind fields. `run` uses the last
+prepared or updated moisture without checking any input arrays for changes.
+`runWeather` reads wind speed, direction, moisture and their units. Keep the
+original wind speed units and height. Other inputs remain fixed. Prepare again
+after changes to the fuel table, model numbers, mask, terrain, orientation,
+canopy structure or wind adjustment settings.
+
+The prepared grid owns its data. Copies share storage until a weather update
+gives the updated copy its own state. Use separate copies for concurrent
+scenarios and avoid simultaneous reads and updates on the same instance.
+`storageBytes()` estimates storage for the snapshot and cell arrays, excluding
+the fuel table's internal allocations.
+
+The prepared surface path accepts the default scalar `SurfaceFuelType::Standard` with scalar
+or per-cell fuel model numbers. It supports maximum spread rate, direction,
+intensity, flame length and cell status. Use `runSurface` for specialized
+fuels or directional outputs.
+
 ### Directional spread and specialized fuels on the CPU
 
 To request both maximum and directional spread, add these lines before the
