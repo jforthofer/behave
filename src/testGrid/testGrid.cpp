@@ -66,12 +66,49 @@ void testExtendedSurface(const FuelModels& fuels, const BehaveGrid& grid, Execut
     out.directionalFirelineIntensity = intensity;
     out.directionalFlameLength = flame;
     out.aspenMortality = mortality;
+    FireBehaviorGridInputs land;
+    land.fuelType = types;
+    land.fuelModelNumber = 124;
+    land.aspen = in.aspen;
+    land.palmetto = in.palmetto;
+    land.chaparral = in.chaparral;
+    land.slope = in.slope;
+    land.slopeUnits = in.slopeUnits;
+    land.orientation = in.orientation;
+    land.canopyHeight = 30;
+    land.canopyBaseHeight = 15;
+    land.canopyCover = .5;
+    land.canopyBulkDensity = .2;
+    auto simulation = grid.prepareFireBehavior({1, 5}, land, options);
+    FireWeatherGridInputs weather;
+    weather.windSpeed = in.windSpeed;
+    weather.moistureUnits = in.moistureUnits;
+    weather.moistureOneHour = in.moistureOneHour;
+    weather.moistureTenHour = in.moistureTenHour;
+    weather.moistureHundredHour = in.moistureHundredHour;
+    weather.moistureLiveHerbaceous = in.moistureLiveHerbaceous;
+    weather.moistureLiveWoody = in.moistureLiveWoody;
+    weather.moistureFoliar = 100;
+    FireBehaviorGridOutputs combined;
+    double combinedRate[5], combinedVector[5], combinedMortality[5];
+    combined.surface.spreadRate = combinedRate;
+    combined.surface.directionalSpreadRate = combinedVector;
+    combined.surface.directionOfInterest = bearings;
+    combined.surface.aspenMortality = combinedMortality;
     const auto ft = LengthUnits::Feet;
     const auto fraction = FractionUnits::Fraction;
     for (auto mode : {SurfaceFireSpreadDirectionMode::FromPerimeter, SurfaceFireSpreadDirectionMode::FromIgnitionPoint})
     {
         in.directionMode = mode;
         grid.runSurface({2, 4}, in, out, options);
+        combined.surface.directionMode = mode;
+        simulation.run(weather, combined);
+        for (int i = 0; i < 5; ++i)
+        {
+            checkNear(combinedRate[i], rate[i], "unified specialized spread");
+            checkNear(combinedVector[i], vector[i], "unified specialized vector");
+        }
+        checkNear(combinedMortality[1], mortality[1], "unified aspen mortality");
         check(status[6] == CellStatus::InvalidInput && std::isnan(vector[6]), "invalid aspen model");
         check(status[7] == CellStatus::Masked && std::isnan(rate[7]), "masked directional cell");
         for (int i = 0; i < 5; ++i)
@@ -182,6 +219,42 @@ void testCrown(const FuelModels& fuels, const BehaveGrid& grid, ExecutionOptions
     {
         in.method = method;
         grid.runCrown({2, 4}, in, out, options);
+        double crownLine[8], crownFlame[8], fraction[8], criticalWind[8];
+        FireBehaviorGridOutputs diagnostics;
+        if (options.backend != ExecutionBackend::OpenMPTarget)
+        {
+            FireBehaviorGridInputs land;
+            land.method = method;
+            land.activeMask = mask;
+            land.fuelModelNumber = models;
+            land.slope = in.slope;
+            land.slopeUnits = in.slopeUnits;
+            land.orientation = in.orientation;
+            land.canopyHeight = in.canopyHeight;
+            land.canopyBaseHeight = in.canopyBaseHeight;
+            land.canopyCover = in.canopyCover;
+            land.canopyBulkDensity = density;
+            land.densityUnits = in.densityUnits;
+            land.windAdjustment = in.windAdjustment;
+            land.windAdjustmentFactor = .4;
+            FireWeatherGridInputs weather;
+            weather.windSpeed = wind;
+            weather.windSpeedUnits = in.windSpeedUnits;
+            weather.moistureUnits = in.moistureUnits;
+            weather.moistureOneHour = 8;
+            weather.moistureTenHour = 9;
+            weather.moistureHundredHour = 10;
+            weather.moistureLiveWoody = 117;
+            weather.moistureFoliar = 100;
+            diagnostics.crown.firelineIntensity = crownLine;
+            diagnostics.crown.flameLength = crownFlame;
+            diagnostics.crown.fractionBurned = fraction;
+            diagnostics.crown.criticalOpenWindSpeed = criticalWind;
+            diagnostics.windSpeedUnits = SpeedUnits::MetersPerSecond;
+            diagnostics.flameLengthUnits = LengthUnits::Meters;
+            diagnostics.intensityUnits = FirelineIntensityUnits::KilowattsPerMeter;
+            grid.prepareFireBehavior({2, 4}, land, options).run(weather, diagnostics);
+        }
         check(status[2] == CellStatus::Nonburnable && rates[2] == 0, "crown bare ground");
         check(status[3] == CellStatus::InvalidInput && std::isnan(flame[3]), "zero density");
         check(status[7] == CellStatus::Masked && std::isnan(crown[7]), "crown mask");
@@ -198,6 +271,13 @@ void testCrown(const FuelModels& fuels, const BehaveGrid& grid, ExecutionOptions
                 in.crownRatioUnits, density[i], in.densityUnits);
             if (method == CrownMethod::Rothermel) point.doCrownRunRothermel();
             else point.doCrownRunScottAndReinhardt();
+            if (options.backend != ExecutionBackend::OpenMPTarget)
+            {
+                checkNear(crownLine[i], point.getCrownFirelineIntensity(diagnostics.intensityUnits), "crown intensity");
+                checkNear(crownFlame[i], point.getCrownFlameLength(diagnostics.flameLengthUnits), "crown flame");
+                checkNear(fraction[i], point.getCrownFractionBurned(), "crown fraction");
+                checkNear(criticalWind[i], point.getCriticalOpenWindSpeed(diagnostics.windSpeedUnits), "critical wind");
+            }
             check(status[i] == CellStatus::Success && types[i] == point.getFireType(), "fire type");
             checkNear(rates[i], point.getFinalSpreadRate(out.spreadRateUnits), "final spread");
             checkNear(flame[i], point.getFinalFlameLength(out.flameLengthUnits), "final flame");
@@ -580,6 +660,105 @@ void testFireSize(const BehaveGrid& grid, ExecutionOptions options)
     }
 }
 
+void testUnified(const BehaveGrid& grid, ExecutionOptions options)
+{
+    const GridShape shape{2, 4};
+    const int models[] = {101, 10, 124, 1, 99, 0, 10, 10};
+    const double density[] = {.2, .15, .25, 0, 0, .1, -.1, .2};
+    const double heights[] = {50, 50, 50, 0, 0, 50, 50, 50};
+    const double bases[] = {10, 10, 10, 0, 0, 10, 10, 10};
+    const double covers[] = {.5, .5, .5, 0, 0, .5, .5, .5};
+    const unsigned char mask[] = {1, 1, 1, 1, 1, 1, 1, 0};
+    FireBehaviorGridInputs land;
+    CrownGridInputs direct;
+    land.fuelModelNumber = direct.fuelModelNumber = models;
+    land.canopyHeight = direct.canopyHeight = heights;
+    land.canopyBaseHeight = direct.canopyBaseHeight = bases;
+    land.canopyCover = direct.canopyCover = covers;
+    land.canopyBulkDensity = direct.canopyBulkDensity = density;
+    land.activeMask = direct.activeMask = mask;
+    land.slope = direct.slope = 15;
+    land.aspect = direct.aspect = 95;
+    direct.crownRatio = .8;
+    FireWeatherGridInputs weather;
+    weather.moistureOneHour = direct.moistureOneHour = .06;
+    weather.moistureTenHour = direct.moistureTenHour = .07;
+    weather.moistureHundredHour = direct.moistureHundredHour = .08;
+    weather.moistureLiveWoody = direct.moistureLiveWoody = .9;
+    double actual[11][8], expected[11][8], transition[8], active[8], critical[8], threshold[8], mid[8], factor[8];
+    CellStatus status[8];
+    FireType::FireTypeEnum types[8], expectedTypes[8];
+    FireBehaviorGridOutputs out;
+    out.surface.spreadRate = actual[0];
+    out.surface.flameLength = actual[1];
+    out.surface.firelineIntensity = actual[2];
+    out.surface.directionOfMaxSpread = actual[3];
+    out.surface.directionOfInterest = direct.directionOfInterest = 110;
+    out.surface.directionalSpreadRate = actual[4];
+    out.surface.directionalFirelineIntensity = actual[5];
+    out.surface.directionalFlameLength = actual[6];
+    out.surface.midflameWindSpeed = mid;
+    out.surface.windAdjustmentFactor = factor;
+    out.finalSpreadRate = actual[7];
+    out.finalFlameLength = actual[8];
+    out.finalFirelineIntensity = actual[9];
+    out.crown.spreadRate = actual[10];
+    out.crown.transitionRatio = transition;
+    out.crown.activeRatio = active;
+    out.crown.criticalSurfaceIntensity = critical;
+    out.crown.criticalSpreadRate = threshold;
+    out.status = status;
+    out.fireType = types;
+    SurfaceGridOutputs s{expected[0], expected[1], expected[2], expected[3]};
+    s.directionalSpreadRate = expected[4];
+    s.directionalFirelineIntensity = expected[5];
+    s.directionalFlameLength = expected[6];
+    CrownGridOutputs c{expected[7], expected[8], expected[9], nullptr, expected[10], expectedTypes};
+    for (auto method : {CrownMethod::Rothermel, CrownMethod::ScottAndReinhardt})
+    {
+        land.method = direct.method = method;
+        auto simulation = grid.prepareFireBehavior(shape, land, options);
+        double foliar[] = {1, 1, 1, -1, 0, 0, 0, 0};
+        weather.moistureFoliar = direct.moistureFoliar = foliar;
+        for (int step = 0; step < 4; ++step)
+        {
+            foliar[1] = step == 1 ? -1 : .8 + .1 * step;
+            weather.windSpeed = direct.windSpeed = 10.0 * step;
+            weather.windDirection = direct.windDirection = 120.0 * step;
+            weather.moistureLiveHerbaceous = direct.moistureLiveHerbaceous = step < 2 ? .5 : .95;
+            simulation.run(weather, out);
+            grid.runSurface(shape, direct, s);
+            grid.runCrown(shape, direct, c);
+            check(status[4] == CellStatus::Nonburnable && actual[7][4] == 0, "combined nonburnable");
+            check(status[5] == CellStatus::InvalidInput && status[6] == CellStatus::InvalidInput, "combined invalid landscape");
+            check(status[7] == CellStatus::Masked && std::isnan(transition[7]), "combined mask");
+            for (int i = 0; i < 4; ++i)
+            {
+                if (i == 1 && step == 1)
+                {
+                    check(status[i] == CellStatus::InvalidInput && std::isnan(actual[0][i]), "combined invalid foliar");
+                    continue;
+                }
+                check(status[i] == CellStatus::Success, "combined weather recovery");
+                for (int j = 0; j < (i == 3 ? 7 : 11); ++j)
+                    checkNear(actual[j][i], expected[j][i], "combined vs separate");
+                checkNear(mid[i], weather.windSpeed[i] * factor[i], "combined wind adjustment");
+                if (i == 3)
+                {
+                    check(types[i] == FireType::Surface && actual[10][i] == 0, "surface-only cell");
+                    for (int j = 0; j < 3; ++j) checkNear(actual[7+j][i], actual[j][i], "surface-only final");
+                }
+                else
+                {
+                    check(types[i] == expectedTypes[i], "combined fire type");
+                    checkNear(transition[i], actual[2][i] / critical[i], "combined transition ratio");
+                    checkNear(active[i], actual[10][i] / threshold[i], "combined active ratio");
+                }
+            }
+        }
+    }
+}
+
 void testWeatherUpdates(const BehaveGrid& grid, ExecutionOptions options)
 {
     const GridShape shape{2, 4};
@@ -926,6 +1105,7 @@ int main()
     catch (const std::overflow_error&) {}
     auto testModules = [&](ExecutionOptions options) {
         testExtendedSurface(fuels, grid, options);
+        testUnified(grid, options);
         testWeatherUpdates(grid, options);
         testWindUpdates(grid, options);
         testPreparedFuel(options);

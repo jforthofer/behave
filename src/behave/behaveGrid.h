@@ -385,6 +385,83 @@ private:
     std::shared_ptr<Data> data_;
 };
 
+// Fixed landscape. A zero canopy bulk density selects surface-only behavior.
+struct FireBehaviorGridInputs
+{
+    GridField<SurfaceFuelType> fuelType = SurfaceFuelType::Standard;
+    WesternAspenGridInputs aspen;
+    PalmettoGallberryGridInputs palmetto;
+    ChaparralGridInputs chaparral;
+    GridField<int> fuelModelNumber;
+    GridField<double> slope, aspect, canopyCover, canopyHeight, canopyBaseHeight, canopyBulkDensity;
+    const unsigned char* activeMask = nullptr;
+    CrownMethod method = CrownMethod::Rothermel;
+    WindHeightInputMode::WindHeightInputModeEnum windHeight = WindHeightInputMode::TwentyFoot;
+    WindAndSpreadOrientationMode::WindAndSpreadOrientationModeEnum orientation =
+        WindAndSpreadOrientationMode::RelativeToNorth;
+    WindAdjustmentFactorCalculationMethod::WindAdjustmentFactorCalculationMethodEnum windAdjustment =
+        WindAdjustmentFactorCalculationMethod::UseCrownRatio;
+    GridField<double> windAdjustmentFactor;
+    SlopeUnits::SlopeUnitsEnum slopeUnits = SlopeUnits::Degrees;
+    FractionUnits::FractionUnitsEnum coverUnits = FractionUnits::Fraction;
+    LengthUnits::LengthUnitsEnum canopyHeightUnits = LengthUnits::Feet;
+    DensityUnits::DensityUnitsEnum densityUnits = DensityUnits::KilogramsPerCubicMeter;
+};
+
+struct FireWeatherGridInputs
+{
+    GridField<double> windSpeed, windDirection;
+    GridField<double> moistureOneHour, moistureTenHour, moistureHundredHour;
+    GridField<double> moistureLiveHerbaceous, moistureLiveWoody, moistureFoliar;
+    SpeedUnits::SpeedUnitsEnum windSpeedUnits = SpeedUnits::MilesPerHour;
+    FractionUnits::FractionUnitsEnum moistureUnits = FractionUnits::Fraction;
+};
+
+struct FireBehaviorGridOutputs
+{
+    struct SurfaceOutputs
+    {
+        double *spreadRate = nullptr, *flameLength = nullptr, *firelineIntensity = nullptr;
+        double *directionOfMaxSpread = nullptr, *reactionIntensity = nullptr, *heatPerUnitArea = nullptr;
+        double *effectiveWindSpeed = nullptr, *midflameWindSpeed = nullptr, *windAdjustmentFactor = nullptr;
+        double* aspenMortality = nullptr;
+        double *backingSpreadRate = nullptr, *flankingSpreadRate = nullptr;
+        GridField<double> directionOfInterest;
+        SurfaceFireSpreadDirectionMode::SurfaceFireSpreadDirectionModeEnum directionMode =
+            SurfaceFireSpreadDirectionMode::FromIgnitionPoint;
+        double *directionalSpreadRate = nullptr, *directionalFirelineIntensity = nullptr, *directionalFlameLength = nullptr;
+    } surface;
+    struct CrownOutputs
+    {
+        double *spreadRate = nullptr, *flameLength = nullptr, *firelineIntensity = nullptr;
+        double *fractionBurned = nullptr, *criticalOpenWindSpeed = nullptr;
+        double *criticalSurfaceIntensity = nullptr, *criticalSpreadRate = nullptr;
+        double *transitionRatio = nullptr, *activeRatio = nullptr;
+    } crown;
+    double *finalSpreadRate = nullptr, *finalFlameLength = nullptr, *finalFirelineIntensity = nullptr;
+    FireType::FireTypeEnum* fireType = nullptr; // meaningful for Success only
+    CellStatus* status = nullptr;
+    SpeedUnits::SpeedUnitsEnum spreadRateUnits = SpeedUnits::ChainsPerHour;
+    SpeedUnits::SpeedUnitsEnum windSpeedUnits = SpeedUnits::MilesPerHour;
+    LengthUnits::LengthUnitsEnum flameLengthUnits = LengthUnits::Feet;
+    FirelineIntensityUnits::FirelineIntensityUnitsEnum intensityUnits = FirelineIntensityUnits::BtusPerFootPerSecond;
+    HeatPerUnitAreaUnits::HeatPerUnitAreaUnitsEnum heatUnits = HeatPerUnitAreaUnits::BtusPerSquareFoot;
+    HeatSourceAndReactionIntensityUnits::HeatSourceAndReactionIntensityUnitsEnum reactionUnits =
+        HeatSourceAndReactionIntensityUnits::BtusPerSquareFootPerMinute;
+};
+
+class PreparedFireBehavior
+{
+public:
+    void run(const FireWeatherGridInputs& weather, const FireBehaviorGridOutputs& outputs);
+    std::size_t storageBytes() const;
+private:
+    friend class BehaveGrid;
+    struct Data;
+    explicit PreparedFireBehavior(const std::shared_ptr<Data>& data) : data_(data) {}
+    std::shared_ptr<Data> data_;
+};
+
 class BehaveGrid
 {
 public:
@@ -392,6 +469,8 @@ public:
     // rows * columns elements. Outputs must not overlap inputs or one another.
     explicit BehaveGrid(const FuelModels& fuels) : fuels_(fuels) {}
     BehaveGrid(FuelModels&&) = delete;
+    PreparedFireBehavior prepareFireBehavior(GridShape shape, const FireBehaviorGridInputs& landscape,
+        ExecutionOptions options = {}) const;
     static bool hasOpenMP();
     // Compiled target support and runtime device discovery are independent.
     static bool hasOpenMPTarget();

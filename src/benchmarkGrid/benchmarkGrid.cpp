@@ -214,6 +214,60 @@ int main()
             if (!updateCrown({ExecutionBackend::OpenMP, 4})) return 1;
         }
         weatherUpdates(snapshot, canopy, result);
+
+        // Match the geometry-derived adjustment used by the crown calculation.
+        canopy.crownRatio = 50.0 / 60.0;
+        auto surfaceGrid = grid.prepareSurface(shape, canopy);
+        FireBehaviorGridInputs land;
+        land.method = method;
+        land.fuelModelNumber = canopy.fuelModelNumber;
+        land.slope = canopy.slope;
+        land.canopyHeight = canopy.canopyHeight;
+        land.canopyBaseHeight = canopy.canopyBaseHeight;
+        land.canopyBulkDensity = canopy.canopyBulkDensity;
+        land.canopyCover = canopy.canopyCover;
+        FireWeatherGridInputs weather;
+        weather.windSpeed = canopy.windSpeed;
+        weather.moistureOneHour = canopy.moistureOneHour;
+        weather.moistureTenHour = canopy.moistureTenHour;
+        weather.moistureHundredHour = canopy.moistureHundredHour;
+        weather.moistureLiveHerbaceous = canopy.moistureLiveHerbaceous;
+        weather.moistureLiveWoody = canopy.moistureLiveWoody;
+        weather.moistureFoliar = canopy.moistureFoliar;
+        std::vector<double> separateSurface(n), combinedSurface(n);
+        SurfaceGridOutputs surfaceOut;
+        surfaceOut.spreadRate = separateSurface.data();
+        result.finalSpreadRate = baseline.data();
+        FireBehaviorGridOutputs combined;
+        combined.surface.spreadRate = combinedSurface.data();
+        combined.finalSpreadRate = rates.data();
+        auto compareGrids = [&](ExecutionOptions options) {
+            auto simulation = grid.prepareFireBehavior(shape, land, options);
+            std::cout << "Separate / unified bytes " << surfaceGrid.storageBytes() + snapshot.storageBytes()
+                      << " / " << simulation.storageBytes() << '\n';
+            canopy.windDirection = 0.0;
+            weather.windDirection = 0.0;
+            benchmark("Separate weather updates", n, [&] {
+                canopy.windDirection = canopy.windDirection[0] + 15;
+                surfaceGrid.runWeather(canopy, surfaceOut, options);
+                snapshot.runWeather(canopy, result, options);
+            });
+            benchmark("Unified weather update", n, [&] {
+                weather.windDirection = weather.windDirection[0] + 15;
+                simulation.run(weather, combined);
+            });
+            for (std::size_t i = 0; i < n; ++i)
+                if (!(std::abs(combinedSurface[i] - separateSurface[i]) < 1e-6)) return false;
+            return verify();
+        };
+        std::cout << "Combined serial\n";
+        if (!compareGrids({})) return 1;
+        if (BehaveGrid::hasOpenMP())
+        {
+            std::cout << "Combined OpenMP (4 threads)\n";
+            if (!compareGrids({ExecutionBackend::OpenMP, 4})) return 1;
+        }
+
     }
 
     // Additional CPU workloads. Species and resource schedules are shared

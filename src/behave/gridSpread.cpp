@@ -26,6 +26,116 @@ bool validInputs(const SurfaceGridInputs& in, std::size_t i)
         && FractionUnits::toBaseUnits(in.crownRatio[i], in.crownRatioUnits) <= 1;
 }
 
+// Only populated for landscapes with specialized vegetation. Keep scalar
+// values in base units so no user arrays survive preparation.
+struct Vegetation
+{
+    SurfaceFuelType type = SurfaceFuelType::Standard;
+    double depth = 0;
+    int aspenModel = 0;
+    double curing = 0, dbh = 0;
+    AspenFireSeverity::AspenFireSeverityEnum severity = AspenFireSeverity::Low;
+    double age = 0, understory = 0, coverage = 0, basalArea = 0;
+    ChaparralFuelLoadInputMode::ChaparralFuelInputLoadModeEnum mode = ChaparralFuelLoadInputMode::DirectFuelLoad;
+    ChaparralFuelType::ChaparralFuelTypeEnum brush = ChaparralFuelType::NotSet;
+    double dead = 0, load = 0;
+
+    template<class Landscape>
+    CellStatus read(const Landscape& land, std::size_t i)
+    {
+        type = land.fuelType[i];
+        if (type == SurfaceFuelType::WesternAspen)
+        {
+            const auto& a = land.aspen;
+            aspenModel = a.model[i];
+            curing = FractionUnits::toBaseUnits(a.curing[i], a.curingUnits);
+            dbh = LengthUnits::fromBaseUnits(LengthUnits::toBaseUnits(a.dbh[i], a.dbhUnits), LengthUnits::Inches);
+            severity = a.severity[i];
+            if (aspenModel < 1 || aspenModel > 5 || !nonnegative(curing) || curing > 1 || !nonnegative(dbh))
+                return CellStatus::InvalidInput;
+            depth = WesternAspen().getAspenFuelBedDepth(aspenModel);
+        }
+        else if (type == SurfaceFuelType::PalmettoGallberry)
+        {
+            const auto& p = land.palmetto;
+            age = p.ageOfRough[i];
+            understory = LengthUnits::toBaseUnits(p.understoryHeight[i], p.heightUnits);
+            coverage = FractionUnits::toBaseUnits(p.coverage[i], p.coverageUnits);
+            basalArea = BasalAreaUnits::toBaseUnits(p.overstoryBasalArea[i], p.basalAreaUnits);
+            if (!nonnegative(age) || age == 0 || !nonnegative(understory) || understory == 0 ||
+                !nonnegative(coverage) || coverage > 1 || !nonnegative(basalArea)) return CellStatus::InvalidInput;
+            depth = PalmettoGallberry().calculatePalmettoGallberyFuelBedDepth(understory);
+        }
+        else if (type == SurfaceFuelType::Chaparral)
+        {
+            const auto& c = land.chaparral;
+            mode = c.mode[i];
+            depth = LengthUnits::toBaseUnits(c.depth[i], c.depthUnits);
+            dead = c.deadFraction[i];
+            if (!nonnegative(depth) || depth == 0 || !nonnegative(dead) || dead > 1) return CellStatus::InvalidInput;
+            if (mode == ChaparralFuelLoadInputMode::DirectFuelLoad)
+            {
+                load = LoadingUnits::toBaseUnits(c.totalLoad[i], c.loadUnits);
+                if (!nonnegative(load)) return CellStatus::InvalidInput;
+                if (load == 0) return CellStatus::Nonburnable;
+            }
+            else
+            {
+                brush = c.type[i];
+                if (mode != ChaparralFuelLoadInputMode::FuelLoadFromDepthAndChaparralType ||
+                    (brush != ChaparralFuelType::Chamise && brush != ChaparralFuelType::MixedBrush))
+                    return CellStatus::InvalidInput;
+            }
+        }
+        else return CellStatus::InvalidInput;
+        return CellStatus::Success;
+    }
+
+    void configurePalmetto(SurfaceInputs& inputs) const
+    {
+        inputs.setIsUsingPalmettoGallberry(true);
+        inputs.setPalmettoGallberryAgeOfRough(age);
+        inputs.setPalmettoGallberryHeightOfUnderstory(understory, LengthUnits::Feet);
+        inputs.setPalmettoGallberryPalmettoCoverage(coverage, FractionUnits::Fraction);
+        inputs.setPalmettoGallberryOverstoryBasalArea(basalArea, BasalAreaUnits::SquareFeetPerAcre);
+    }
+
+    void configurePalmetto(Surface& surface) const
+    {
+        surface.setIsUsingPalmettoGallberry(true);
+        surface.setAgeOfRough(age);
+        surface.setHeightOfUnderstory(understory, LengthUnits::Feet);
+        surface.setPalmettoCoverage(coverage, FractionUnits::Fraction);
+        surface.setOverstoryBasalArea(basalArea, BasalAreaUnits::SquareFeetPerAcre);
+    }
+
+    template<class Inputs>
+    void configure(Inputs& inputs) const
+    {
+        if (type == SurfaceFuelType::WesternAspen)
+        {
+            inputs.setIsUsingWesternAspen(true);
+            inputs.setAspenFuelModelNumber(aspenModel);
+            inputs.setAspenCuringLevel(curing, FractionUnits::Fraction);
+            inputs.setAspenDBH(dbh, LengthUnits::Inches);
+            inputs.setAspenFireSeverity(severity);
+        }
+        else if (type == SurfaceFuelType::PalmettoGallberry)
+        {
+            configurePalmetto(inputs);
+        }
+        else
+        {
+            inputs.setIsUsingChaparral(true);
+            inputs.setChaparralFuelBedDepth(depth, LengthUnits::Feet);
+            inputs.setChaparralFuelLoadInputMode(mode);
+            inputs.setChaparralFuelDeadLoadFraction(dead);
+            inputs.setChaparralFuelType(brush);
+            inputs.setChaparralTotalFuelLoad(load, LoadingUnits::PoundsPerSquareFoot);
+        }
+    }
+};
+
 // One entry per model per worker, valid for one grid call. Keep the last
 // exact moisture tuple even for array inputs. Dynamic load transfer depends
 // on live herbaceous moisture, so a model number alone is insufficient.
@@ -70,6 +180,21 @@ public:
         }
         if (entry.status == CellStatus::Success) depth = entry.depth;
         return entry.status;
+    }
+
+    PreparedFuel specialized(const Vegetation& vegetation, const SurfaceGridInputs& in, std::size_t i)
+    {
+        SurfaceInputs inputs;
+        vegetation.configure(inputs);
+        inputs.setMoistureOneHour(in.moistureOneHour[i], in.moistureUnits);
+        inputs.setMoistureTenHour(in.moistureTenHour[i], in.moistureUnits);
+        inputs.setMoistureHundredHour(in.moistureHundredHour[i], in.moistureUnits);
+        inputs.setMoistureLiveHerbaceous(in.moistureLiveHerbaceous[i], in.moistureUnits);
+        inputs.setMoistureLiveWoody(in.moistureLiveWoody[i], in.moistureUnits);
+        SurfaceFuelbedIntermediates bed(fuels_, inputs);
+        bed.calculateFuelbedIntermediates(0);
+        SurfaceFireReactionIntensity reaction(bed);
+        return prepareFuel(bed, reaction.calculateReactionIntensity());
     }
 
     const PreparedFuel& get(int model, const SurfaceGridInputs& in, std::size_t i)
@@ -132,23 +257,30 @@ inline SurfaceResult compute(const SurfaceCell& cell)
     return {result.rate, result.direction, intensity, cell.needFlame ? flameLength(intensity) : 0.0};
 }
 
-inline CrownCellResult compute(const CrownCell& cell)
+inline CrownResult evaluateCrown(const CrownCell& cell, const FireBehavior& surface, double& criticalWind)
 {
-    const auto& fuel = cell.fuel;
-    const double rate = spread(fuel, cell.inputs, false, false, false).rate;
-    const double intensity = firelineIntensity(rate, fuel.reactionIntensity, fuel.residenceTime);
-    const FireBehavior surface{rate, fuel.reactionIntensity * fuel.residenceTime, intensity, flameLength(intensity)};
     const SpreadInputs level{0.4 * cell.openWind, 0, 0, 0, false};
     const double model10Rate = spread(cell.model10, level, false, false, false).rate;
     double rateAtActiveWind = 0.0;
     if (cell.scott)
     {
         auto critical = cell.inputs;
-        critical.midflameWind = cell.adjustment * activeWind(cell.canopy.density,
+        criticalWind = activeWind(cell.canopy.density,
             cell.model10.reactionIntensity, cell.model10.heatSink);
-        rateAtActiveWind = spread(fuel, critical, false, false, false).rate;
+        critical.midflameWind = cell.adjustment * criticalWind;
+        rateAtActiveWind = spread(cell.fuel, critical, false, false, false).rate;
     }
-    const auto result = finishCrown(cell.canopy, surface, model10Rate, cell.scott, rateAtActiveWind);
+    return finishCrown(cell.canopy, surface, model10Rate, cell.scott, rateAtActiveWind);
+}
+
+inline CrownCellResult compute(const CrownCell& cell)
+{
+    const auto& fuel = cell.fuel;
+    const double rate = spread(fuel, cell.inputs, false, false, false).rate;
+    const double intensity = firelineIntensity(rate, fuel.reactionIntensity, fuel.residenceTime);
+    const FireBehavior surface{rate, fuel.reactionIntensity * fuel.residenceTime, intensity, flameLength(intensity)};
+    double criticalWind = 0;
+    const auto result = evaluateCrown(cell, surface, criticalWind);
     return {result.finalFire, rate, result.crown.rate, result.type};
 }
 #ifdef BEHAVE_OPENMP_TARGET
@@ -244,11 +376,6 @@ struct SurfaceValues
     double mortality = std::numeric_limits<double>::quiet_NaN();
 };
 
-bool fraction(double value, FractionUnits::FractionUnitsEnum units)
-{
-    return nonnegative(value) && FractionUnits::toBaseUnits(value, units) <= 1.0;
-}
-
 CellStatus standardFuel(FuelCache& cache, const FuelModels& fuels, const SurfaceGridInputs& in,
     std::size_t i, int model, bool directional, bool needRatio, SurfaceValues& values)
 {
@@ -327,58 +454,10 @@ CellStatus vegetation(Surface& surface, const SurfaceGridInputs& in, std::size_t
         in.windSpeedUnits, in.windHeight, in.windDirection[i], in.orientation, in.slope[i], in.slopeUnits,
         in.aspect[i], in.canopyCover[i], in.coverUnits, in.canopyHeight[i], in.canopyHeightUnits,
         in.crownRatio[i], in.crownRatioUnits);
-    switch (in.fuelType[i])
-    {
-    case SurfaceFuelType::WesternAspen:
-    {
-        const auto& a = in.aspen;
-        if (a.model[i] < 1 || a.model[i] > 5 || !fraction(a.curing[i], a.curingUnits)
-            || !nonnegative(a.dbh[i])) return CellStatus::InvalidInput;
-        surface.setIsUsingWesternAspen(true);
-        surface.setAspenFuelModelNumber(a.model[i]);
-        surface.setAspenCuringLevel(a.curing[i], a.curingUnits);
-        surface.setAspenDBH(a.dbh[i], a.dbhUnits);
-        surface.setAspenFireSeverity(a.severity[i]);
-        break;
-    }
-    case SurfaceFuelType::PalmettoGallberry:
-    {
-        const auto& p = in.palmetto;
-        if (!nonnegative(p.ageOfRough[i]) || p.ageOfRough[i] == 0 || !nonnegative(p.understoryHeight[i])
-            || p.understoryHeight[i] == 0 || !fraction(p.coverage[i], p.coverageUnits)
-            || !nonnegative(p.overstoryBasalArea[i])) return CellStatus::InvalidInput;
-        surface.setIsUsingPalmettoGallberry(true);
-        surface.setAgeOfRough(p.ageOfRough[i]);
-        surface.setHeightOfUnderstory(p.understoryHeight[i], p.heightUnits);
-        surface.setPalmettoCoverage(p.coverage[i], p.coverageUnits);
-        surface.setOverstoryBasalArea(p.overstoryBasalArea[i], p.basalAreaUnits);
-        break;
-    }
-    case SurfaceFuelType::Chaparral:
-    {
-        const auto& c = in.chaparral;
-        if (!nonnegative(c.depth[i]) || c.depth[i] == 0 || !fraction(c.deadFraction[i], FractionUnits::Fraction))
-            return CellStatus::InvalidInput;
-        surface.setIsUsingChaparral(true);
-        surface.setChaparralFuelBedDepth(c.depth[i], c.depthUnits);
-        surface.setChaparralFuelLoadInputMode(c.mode[i]);
-        surface.setChaparralFuelDeadLoadFraction(c.deadFraction[i]);
-        if (c.mode[i] == ChaparralFuelLoadInputMode::DirectFuelLoad)
-        {
-            if (!nonnegative(c.totalLoad[i])) return CellStatus::InvalidInput;
-            if (c.totalLoad[i] == 0) return CellStatus::Nonburnable;
-            surface.setChaparralFuelType(ChaparralFuelType::NotSet);
-            surface.setChaparralTotalFuelLoad(c.totalLoad[i], c.loadUnits);
-        }
-        else if (c.mode[i] == ChaparralFuelLoadInputMode::FuelLoadFromDepthAndChaparralType
-            && (c.type[i] == ChaparralFuelType::Chamise || c.type[i] == ChaparralFuelType::MixedBrush))
-            surface.setChaparralFuelType(c.type[i]);
-        else return CellStatus::InvalidInput;
-        break;
-    }
-    default:
-        return CellStatus::InvalidInput;
-    }
+    Vegetation vegetation;
+    const auto status = vegetation.read(in, i);
+    if (status != CellStatus::Success) return status;
+    vegetation.configure(surface);
 
     const auto intensity = FirelineIntensityUnits::BtusPerFootPerSecond;
     if (directional)
@@ -456,7 +535,7 @@ struct MoistureState
     bool valid = false;
 
     void update(FuelCache& cache, const SurfaceGridInputs& in, std::size_t i,
-        PreparedFuel& fuel, PreparedFuel* model10 = nullptr)
+        PreparedFuel& fuel, PreparedFuel* model10 = nullptr, const Vegetation* vegetation = nullptr)
     {
         const std::array<double, 5> next{{in.moistureOneHour[i], in.moistureTenHour[i],
             in.moistureHundredHour[i], in.moistureLiveHerbaceous[i], in.moistureLiveWoody[i]}};
@@ -465,8 +544,8 @@ struct MoistureState
         if (!valid) return;
         last = next;
         units = in.moistureUnits;
-        if (!model) return; // Nonburnable cells still validate moisture.
-        fuel = cache.get(model, in, i);
+        if (!model && !vegetation) return; // Nonburnable cells still validate moisture.
+        fuel = vegetation ? cache.specialized(*vegetation, in, i) : cache.get(model, in, i);
         if (model10) *model10 = cache.get(10, in, i);
     }
 };
@@ -476,10 +555,11 @@ struct CrownMoisture
     MoistureState surface;
     double height = 0, base = 0, foliar = -1;
 
-    void update(FuelCache& cache, const CrownGridInputs& in, std::size_t i, CrownCell& cell)
+    void update(FuelCache& cache, const CrownGridInputs& in, std::size_t i, CrownCell& cell,
+        const Vegetation* vegetation = nullptr)
     {
-        surface.update(cache, in, i, cell.fuel, &cell.model10);
-        if (!surface.model) return;
+        surface.update(cache, in, i, cell.fuel, &cell.model10, vegetation);
+        if (!surface.model && !vegetation) return;
         const double next = FractionUnits::toBaseUnits(in.moistureFoliar[i], in.moistureUnits);
         if (foliar == next) return;
         foliar = next;
@@ -617,14 +697,15 @@ void validateCrown(const CrownGridInputs& in)
 }
 
 CellStatus prepareCrownCell(FuelCache& cache, const CrownGridInputs& in, std::size_t i, CrownCell& cell,
-    CrownMoisture* moisture = nullptr)
+    CrownMoisture* moisture = nullptr, bool allowSurfaceOnly = false, const Vegetation* vegetation = nullptr)
 {
-    double depth;
-    const auto status = cache.check(in, i, depth);
+    double depth = vegetation ? vegetation->depth : 0;
+    const auto status = vegetation ? (validInputs(in, i) ? CellStatus::Success : CellStatus::InvalidInput)
+                                   : cache.check(in, i, depth);
     if (status != CellStatus::Success) return status;
     if (!nonnegative(in.moistureFoliar[i]) || !nonnegative(in.canopyBaseHeight[i])
         || in.canopyBaseHeight[i] > in.canopyHeight[i]
-        || !std::isfinite(in.canopyBulkDensity[i]) || in.canopyBulkDensity[i] <= 0)
+        || !nonnegative(in.canopyBulkDensity[i]) || (!allowSurfaceOnly && in.canopyBulkDensity[i] == 0))
         return CellStatus::InvalidInput;
     const double height = LengthUnits::toBaseUnits(in.canopyHeight[i], in.canopyHeightUnits);
     const double base = LengthUnits::toBaseUnits(in.canopyBaseHeight[i], in.canopyHeightUnits);
@@ -642,7 +723,7 @@ CellStatus prepareCrownCell(FuelCache& cache, const CrownGridInputs& in, std::si
     }
     if (moisture)
     {
-        moisture->surface.model = in.fuelModelNumber[i];
+        moisture->surface.model = vegetation ? 0 : in.fuelModelNumber[i];
         moisture->height = height;
         moisture->base = base;
         cell.canopy.density = DensityUnits::toBaseUnits(in.canopyBulkDensity[i], in.densityUnits);
@@ -791,4 +872,186 @@ void PreparedCrownGrid::runWeather(const CrownGridInputs& in, const CrownGridOut
             return status;
         }, data_->fuels);
     run(in.windSpeed, in.windDirection, out, options);
+}
+
+struct PreparedFireBehavior::Data
+{
+    struct Cell
+    {
+        CrownCell fire{};
+        CrownMoisture moisture;
+        CellStatus status = CellStatus::Masked;
+    };
+    Data(const FuelModels& table, GridShape size, ExecutionOptions execution,
+        WindHeightInputMode::WindHeightInputModeEnum windHeight)
+        : fuels(table), shape(size), options(execution), height(windHeight), cells(size.cellCount()) {}
+    FuelModels fuels;
+    GridShape shape;
+    ExecutionOptions options;
+    WindHeightInputMode::WindHeightInputModeEnum height;
+    std::vector<Cell> cells;
+    std::vector<Vegetation> vegetation;
+};
+
+PreparedFireBehavior BehaveGrid::prepareFireBehavior(GridShape shape, const FireBehaviorGridInputs& land,
+    ExecutionOptions options) const
+{
+    CrownGridInputs in;
+    in.fuelModelNumber = land.fuelModelNumber;
+    in.method = land.method;
+    in.windHeight = land.windHeight;
+    in.orientation = land.orientation;
+    in.windAdjustment = land.windAdjustment;
+    in.windAdjustmentFactor = land.windAdjustmentFactor;
+    in.slope = land.slope;
+    in.slopeUnits = land.slopeUnits;
+    in.aspect = land.aspect;
+    in.canopyCover = land.canopyCover;
+    in.coverUnits = land.coverUnits;
+    in.canopyHeight = land.canopyHeight;
+    in.canopyBaseHeight = land.canopyBaseHeight;
+    in.canopyHeightUnits = land.canopyHeightUnits;
+    in.canopyBulkDensity = land.canopyBulkDensity;
+    in.densityUnits = land.densityUnits;
+    validateCrown(in);
+    auto data = std::make_shared<PreparedFireBehavior::Data>(fuels_, shape, options, in.windHeight);
+    if (!land.fuelType.isConstant() || land.fuelType[0] != SurfaceFuelType::Standard)
+        data->vegetation.resize(shape.cellCount());
+    runGrid<FuelCache>(shape, options, land.activeMask, nullptr, {},
+        [&](FuelCache& cache, std::size_t i) {
+            auto& cell = data->cells[i];
+            Vegetation* vegetation = nullptr;
+            if (land.fuelType[i] != SurfaceFuelType::Standard)
+            {
+                vegetation = &data->vegetation[i];
+                cell.status = vegetation->read(land, i);
+                if (cell.status != CellStatus::Success) return cell.status;
+            }
+            cell.status = prepareCrownCell(cache, in, i, cell.fire, &cell.moisture, true, vegetation);
+            return cell.status;
+        }, fuels_);
+    return PreparedFireBehavior(data);
+}
+
+std::size_t PreparedFireBehavior::storageBytes() const
+{
+    return sizeof(Data) + data_->cells.capacity() * sizeof(Data::Cell)
+        + data_->vegetation.capacity() * sizeof(Vegetation);
+}
+
+namespace
+{
+bool needsBearing(const FireBehaviorGridOutputs::SurfaceOutputs& s)
+{
+    return s.directionalSpreadRate || s.directionalFirelineIntensity || s.directionalFlameLength;
+}
+
+void storeBehavior(const FireBehaviorGridOutputs& out, std::size_t i, const FireBehavior& fire,
+    double* rate, double* intensity, double* flame)
+{
+    if (rate) rate[i] = SpeedUnits::fromBaseUnits(fire.rate, out.spreadRateUnits);
+    if (intensity) intensity[i] = FirelineIntensityUnits::fromBaseUnits(fire.intensity, out.intensityUnits);
+    if (flame) flame[i] = LengthUnits::fromBaseUnits(fire.flame, out.flameLengthUnits);
+}
+
+void computeBehavior(const CrownCell& cell, const Vegetation* vegetation, const FireBehaviorGridOutputs& out, std::size_t i)
+{
+    const auto& s = out.surface;
+    const auto& c = out.crown;
+    const auto& fuel = cell.fuel;
+    const bool directional = needsBearing(s);
+    const bool ellipse = directional || s.backingSpreadRate || s.flankingSpreadRate;
+    const auto head = spread(fuel, cell.inputs, false, ellipse || s.effectiveWindSpeed,
+        directional || s.directionOfMaxSpread);
+    const double intensity = firelineIntensity(head.rate, fuel.reactionIntensity, fuel.residenceTime);
+    const FireBehavior surface{head.rate, fuel.reactionIntensity * fuel.residenceTime, intensity, flameLength(intensity)};
+    storeBehavior(out, i, surface, s.spreadRate, s.firelineIntensity, s.flameLength);
+    if (s.aspenMortality)
+        s.aspenMortality[i] = vegetation && vegetation->type == SurfaceFuelType::WesternAspen ?
+            WesternAspen().calculateAspenMortality(vegetation->severity, surface.flame, vegetation->dbh) :
+            std::numeric_limits<double>::quiet_NaN();
+    if (s.directionOfMaxSpread) s.directionOfMaxSpread[i] = head.direction;
+    if (s.reactionIntensity)
+        s.reactionIntensity[i] = HeatSourceAndReactionIntensityUnits::fromBaseUnits(fuel.reactionIntensity, out.reactionUnits);
+    if (s.heatPerUnitArea) s.heatPerUnitArea[i] = HeatPerUnitAreaUnits::fromBaseUnits(surface.heat, out.heatUnits);
+    if (s.windAdjustmentFactor) s.windAdjustmentFactor[i] = cell.adjustment;
+    if (s.midflameWindSpeed) s.midflameWindSpeed[i] = SpeedUnits::fromBaseUnits(cell.inputs.midflameWind, out.windSpeedUnits);
+    if (s.effectiveWindSpeed) s.effectiveWindSpeed[i] = SpeedUnits::fromBaseUnits(head.effectiveWind, out.windSpeedUnits);
+    if (ellipse)
+    {
+        FireSize size;
+        size.calculateFireBasicDimensions(false, head.effectiveWind, SpeedUnits::FeetPerMinute,
+            head.rate, SpeedUnits::FeetPerMinute);
+        if (s.backingSpreadRate) s.backingSpreadRate[i] = size.getBackingSpreadRate(out.spreadRateUnits);
+        if (s.flankingSpreadRate) s.flankingSpreadRate[i] = size.getFlankingSpreadRate(out.spreadRateUnits);
+        if (directional)
+        {
+            const double rate = directionalRate(head.rate, head.direction, size, s.directionOfInterest[i], s.directionMode);
+            const double line = firelineIntensity(rate, fuel.reactionIntensity, fuel.residenceTime);
+            storeBehavior(out, i, {rate, surface.heat, line, flameLength(line)}, s.directionalSpreadRate,
+                s.directionalFirelineIntensity, s.directionalFlameLength);
+        }
+    }
+
+    const auto& canopy = cell.canopy;
+    double criticalWind = 0;
+    const auto result = canopy.density > 0 ? evaluateCrown(cell, surface, criticalWind) :
+        CrownResult{surface, {}, 0, FireType::Surface};
+    storeBehavior(out, i, result.crown, c.spreadRate, c.firelineIntensity, c.flameLength);
+    storeBehavior(out, i, result.finalFire, out.finalSpreadRate, out.finalFirelineIntensity, out.finalFlameLength);
+    if (out.fireType) out.fireType[i] = result.type;
+    if (c.fractionBurned) c.fractionBurned[i] = result.fractionBurned;
+    if (c.criticalOpenWindSpeed) c.criticalOpenWindSpeed[i] = SpeedUnits::fromBaseUnits(criticalWind, out.windSpeedUnits);
+    if (c.criticalSurfaceIntensity)
+        c.criticalSurfaceIntensity[i] = FirelineIntensityUnits::fromBaseUnits(canopy.criticalIntensity, out.intensityUnits);
+    if (c.criticalSpreadRate) c.criticalSpreadRate[i] = SpeedUnits::fromBaseUnits(canopy.criticalRate, out.spreadRateUnits);
+    if (c.transitionRatio) c.transitionRatio[i] = canopy.criticalIntensity < 1e-7 ? 0 : intensity / canopy.criticalIntensity;
+    if (c.activeRatio) c.activeRatio[i] = canopy.criticalRate < 1e-7 ? 0 : result.crown.rate / canopy.criticalRate;
+}
+}
+
+void PreparedFireBehavior::run(const FireWeatherGridInputs& weather, const FireBehaviorGridOutputs& out)
+{
+    if (!data_.unique()) data_ = std::make_shared<Data>(*data_);
+    CrownGridInputs in;
+    in.moistureOneHour = weather.moistureOneHour;
+    in.moistureTenHour = weather.moistureTenHour;
+    in.moistureHundredHour = weather.moistureHundredHour;
+    in.moistureLiveHerbaceous = weather.moistureLiveHerbaceous;
+    in.moistureLiveWoody = weather.moistureLiveWoody;
+    in.moistureFoliar = weather.moistureFoliar;
+    in.moistureUnits = weather.moistureUnits;
+    const auto& s = out.surface;
+    const auto& c = out.crown;
+    runGrid<FuelCache>(data_->shape, data_->options, nullptr, out.status,
+        {s.spreadRate, s.flameLength, s.firelineIntensity, s.directionOfMaxSpread, s.reactionIntensity,
+         s.heatPerUnitArea, s.effectiveWindSpeed, s.midflameWindSpeed, s.windAdjustmentFactor,
+         s.aspenMortality, s.backingSpreadRate, s.flankingSpreadRate, s.directionalSpreadRate, s.directionalFirelineIntensity,
+         s.directionalFlameLength, c.spreadRate, c.flameLength, c.firelineIntensity, c.fractionBurned,
+         c.criticalOpenWindSpeed, c.criticalSurfaceIntensity, c.criticalSpreadRate, c.transitionRatio,
+         c.activeRatio, out.finalSpreadRate, out.finalFlameLength, out.finalFirelineIntensity},
+        [&](FuelCache& cache, std::size_t i) {
+            auto& cell = data_->cells[i];
+            if (cell.status != CellStatus::Success) return cell.status;
+            const double speed = weather.windSpeed[i];
+            const double direction = weather.windDirection[i];
+            if (!nonnegative(speed) || !nonnegative(direction) || direction > 360 ||
+                (needsBearing(s) && !std::isfinite(s.directionOfInterest[i]))) return CellStatus::InvalidInput;
+            auto& fire = cell.fire;
+            auto& moisture = cell.moisture;
+            const auto* vegetation = data_->vegetation.empty() || data_->vegetation[i].type == SurfaceFuelType::Standard
+                ? nullptr : &data_->vegetation[i];
+            if (fire.canopy.density > 0)
+            {
+                moisture.update(cache, in, i, fire, vegetation);
+                if (!nonnegative(moisture.foliar)) return CellStatus::InvalidInput;
+            }
+            else moisture.surface.update(cache, in, i, fire.fuel, nullptr, vegetation);
+            if (!moisture.surface.valid) return CellStatus::InvalidInput;
+            fire.openWind = windSpeed(speed, weather.windSpeedUnits, data_->height);
+            fire.inputs.midflameWind = fire.adjustment * fire.openWind;
+            fire.inputs.windDirection = direction == 360 ? 0 : direction;
+            computeBehavior(fire, vegetation, out, i);
+            return CellStatus::Success;
+        }, data_->fuels);
 }

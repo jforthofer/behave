@@ -142,6 +142,80 @@ crown.status = status.data();
 grid.runCrown(shape, canopy, crown, options);
 ```
 
+### Combined surface and crown simulation on the CPU
+
+Use `prepareFireBehavior` for a fixed landscape and changing weather. The
+simulation owns the prepared landscape, mask and fuel table. It remembers the
+execution options and visits the cells once per time step. The first run
+prepares moisture-dependent quantities. Later runs compare values in each cell
+even when the same array addresses are reused.
+
+This example uses the grid, shape, models, slopes and options from the first
+example. Replace the final surface call with the following code.
+
+```cpp
+FireBehaviorGridInputs land;
+land.fuelModelNumber = models;
+land.slope = slopes;
+land.canopyCover = 0.5;
+land.canopyHeight = 60;       // feet
+land.canopyBaseHeight = 10;   // feet
+land.canopyBulkDensity = 0.2; // kg/m³
+land.method = CrownMethod::ScottAndReinhardt;
+auto simulation = grid.prepareFireBehavior(shape, land, options);
+
+FireWeatherGridInputs weather;
+weather.windSpeed = 12;      // mph at 20 feet
+weather.windDirection = 45;
+weather.moistureOneHour = .06;
+weather.moistureTenHour = .07;
+weather.moistureHundredHour = .08;
+weather.moistureLiveHerbaceous = .60;
+weather.moistureLiveWoody = .90;
+weather.moistureFoliar = 1.0;
+
+std::vector<double> surface(shape.cellCount()), potential(shape.cellCount());
+std::vector<FireType::FireTypeEnum> types(shape.cellCount());
+FireBehaviorGridOutputs results;
+results.surface.spreadRate = surface.data();
+results.crown.spreadRate = potential.data();
+results.finalSpreadRate = rates.data();
+results.fireType = types.data();
+results.status = status.data();
+simulation.run(weather, results);
+
+// Consume the results before the next step overwrites them.
+weather.windDirection = 90;
+weather.moistureOneHour = .05;
+simulation.run(weather, results);
+```
+
+- All eight weather fields accept scalars or row-major arrays. Wind height
+  (20 feet or 10 meters), orientation, canopy, fuel, terrain and mask stay fixed.
+  Prepare again to change them. Use separate copies for concurrent simulations.
+- The surface and crown calculations share the actual surface fire behavior.
+  Wind adjustment uses the crown ratio derived from canopy geometry by default.
+  To match a separate surface simulation, supply the same ratio there.
+  `land.windAdjustment` also accepts `DontUseCrownRatio` or `UserInput` with
+  `land.windAdjustmentFactor`. The model 10 reference run remains independent.
+- Zero canopy bulk density selects surface-only behavior. These cells ignore
+  foliar moisture, have zero crown outputs and report the surface results as
+  final. Negative or nonfinite density is invalid. For positive density,
+  provide canopy height, base height and foliar moisture. Only use fire type
+  where status is `Success`.
+- `results.crown` describes potential crown behavior. The final outputs follow
+  the selected method. Fraction burned and critical open wind are Scott and
+  Reinhardt diagnostics and return zero for Rothermel. Output units are shared
+  across groups, with separate units for spread rates and wind speeds.
+- To request directional surface spread, set `results.surface.directionOfInterest`
+  in degrees and supply `results.surface.directionalSpreadRate`. This leaves
+  the heading spread used for crown initiation unchanged.
+- `land.fuelType` supports standard fuels, chaparral, western aspen and
+  palmetto–gallberry using the input groups below. Two-fuel mixtures require
+  `runSurface` and give `InvalidInput` here. Specialized fuel comparisons
+  cover surface behavior. The combined path uses the same model 10 crown
+  equations as for standard fuels.
+
 ### Repeated weather updates on the CPU
 
 When fuel moisture and terrain stay fixed, prepare the standard surface grid
@@ -240,7 +314,7 @@ Each cell reads only the fields for its selected fuel.
 | PalmettoGallberry | `palmetto.ageOfRough`, `understoryHeight`, `coverage` and `overstoryBasalArea` |
 | WesternAspen | `aspen.model` (1–5), `curing`, `dbh` and `severity`. Optional `out.aspenMortality` gives a fraction and NaN outside successful aspen cells. |
 
-Crown grids require the default scalar Standard fuel type. The other CPU
+Standalone `runCrown` and `prepareCrown` require the default scalar Standard fuel type. The other CPU
 modules compute scalar-only inputs once and copy results to active cells.
 Containment workers also reuse results for up to 256 exact report rates per
 call when resources and every other input are scalar. Crown spotting reuses
