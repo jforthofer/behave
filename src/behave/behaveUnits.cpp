@@ -34,7 +34,7 @@ double LengthUnits::toBaseUnits(double value, LengthUnits::LengthUnitsEnum units
     // Length to base units constants
     const double INCHES_TO_FEET = 0.08333333333333;
     const double METERS_TO_FEET = 3.2808398950131;
-    const double MILLIMETERS_TO_FEET = 0.003280839895;
+    const double MILLIMETERS_TO_FEET = 1.0 / 304.8;
     const double CENTIMETERS_TO_FEET = 0.03280839895;
     const double CHAINS_TO_FEET = 66.0;
     const double MILES_TO_FEET = 5280.0;
@@ -111,6 +111,11 @@ double LengthUnits::fromBaseUnits(double value, LengthUnits::LengthUnitsEnum uni
         case Inches:
         {
             value *= FEET_TO_INCHES;
+            break;
+        }
+        case Millimeters:
+        {
+            value *= 304.8;
             break;
         }
         case Centimeters:

@@ -660,6 +660,116 @@ void testFireSize(const BehaveGrid& grid, ExecutionOptions options)
     }
 }
 
+void testDeadMoisture(const BehaveGrid& grid, ExecutionOptions execution)
+{
+    const GridShape shape{2, 3};
+    const unsigned char mask[] = {1, 1, 1, 1, 1, 0};
+    const double humidity[] = {.3, .3, .3, .3, 1.1, .3};
+    const double rain[] = {0, 0, 8.05, 0, 0, 0};
+    const double shade[] = {1, 0, 0, 1, 1, 1};
+    const double initial[] = {20, 20, 20, 1, 20, 20};
+    FuelMoistureOptions config;
+    config.activeMask = mask;
+    config.initialUnits = FractionUnits::Percent;
+    config.initialOneHour = config.initialTenHour = config.initialHundredHour = initial;
+    auto model = grid.prepareFuelMoisture(shape, config, execution);
+    AtmosphericGridInputs air;
+    air.airTemperature = 21.1;
+    air.relativeHumidity = humidity;
+    air.precipitation = rain;
+    air.solarRadiation = 500;
+    air.shade = shade;
+    air.fuelLevelWindSpeed = 2;
+    double one[6], ten[6], hundred[6];
+    CellStatus status[6];
+    FuelMoistureGridOutputs out{one, ten, hundred, status};
+    model.advance(air, 3600, out);
+    // At 21.1 C the temperature term in both equilibrium equations vanishes.
+    const double dry = (.924 * std::pow(30., .679) + .000499 * std::exp(3.)) / 100;
+    const double wet = (.618 * std::pow(30., .753) + .000454 * std::exp(3.)) / 100;
+    checkNear(one[0], dry + (.2 - dry) * std::exp(-1.), "1h drying");
+    checkNear(ten[0], dry + (.2 - dry) * std::exp(-.1), "10h drying");
+    checkNear(hundred[0], dry + (.2 - dry) * std::exp(-.01), "100h drying");
+    checkNear(one[3], wet + (.01 - wet) * std::exp(-1.), "vapor wetting");
+    check(one[1] < one[0], "sun warms and dries fuel");
+    checkNear(ten[2], 2.5 - 2.3 * std::exp(-(1 - std::exp(-1.)) / 14), "rain response");
+    check(status[4] == CellStatus::InvalidInput && std::isnan(one[4]), "invalid humidity");
+    check(status[5] == CellStatus::Masked && std::isnan(ten[5]), "masked weather");
+    const auto checkpoint = model.save();
+    checkNear(checkpoint.oneHour[4], .2, "invalid weather preserves state");
+    auto restarted = grid.prepareFuelMoisture(shape, config, execution);
+    restarted.restore(checkpoint);
+    air.relativeHumidity = .3;
+    air.precipitation = 2.54;
+    model.advance(air, 3600, out);
+    air.airTemperature = 69.98;
+    air.temperatureUnits = TemperatureUnits::Fahrenheit;
+    air.relativeHumidity = 30;
+    air.humidityUnits = FractionUnits::Percent;
+    air.precipitation = .05;
+    air.precipitationUnits = LengthUnits::Inches;
+    restarted.advance(air, 1800);
+    double percent[6];
+    FuelMoistureGridOutputs half;
+    half.moistureTenHour = percent;
+    half.units = FractionUnits::Percent;
+    restarted.advance(air, 1800, half);
+    for (int i = 0; i < 5; ++i) checkNear(percent[i], 100 * ten[i], "restart and split rain step");
+    check(status[4] == CellStatus::Success, "valid weather recovery");
+    air.precipitation = 0;
+    restarted.advance(air, 900, out);
+    air.airTemperature = 21.1;
+    air.temperatureUnits = TemperatureUnits::Celsius;
+    model.advance(air, 900, half);
+    for (int i = 0; i < 5; ++i) checkNear(percent[i], 100 * ten[i], "temperature units after restart");
+    FuelMoistureOptions custom;
+    custom.initialOneHour = (wet + dry) / 2;
+    custom.initialTenHour = custom.initialOneHour;
+    custom.initialHundredHour = custom.initialOneHour;
+    custom.solarCorrection = false;
+    custom.oneHourRain.lagHours = 1;
+    custom.hundredHourRain.thresholdMmPerHour = 10;
+    auto tuned = grid.prepareFuelMoisture({1, 1}, custom, execution);
+    AtmosphericGridInputs sample;
+    sample.airTemperature = 21.1;
+    sample.relativeHumidity = .3;
+    sample.solarRadiation = 800;
+    sample.precipitation = .05;
+    double values[3];
+    FuelMoistureGridOutputs tunedOut{values, values + 1, values + 2};
+    tuned.advance(sample, 3600, tunedOut);
+    for (double v : values) checkNear(v, (wet + dry) / 2, "equilibrium band and rain threshold");
+    sample.precipitation = 2;
+    tuned.advance(sample, 3600, tunedOut);
+    check(values[0] > values[1] && values[1] > values[2], "class-specific rain response");
+    checkNear(values[2], (wet + dry) / 2, "class-specific rain threshold");
+    auto broken = checkpoint;
+    broken.tenHour.pop_back();
+    try { model.restore(broken); check(false, "checkpoint length"); }
+    catch (const std::invalid_argument&) {}
+    try { model.advance(air, 0); check(false, "zero time step"); }
+    catch (const std::invalid_argument&) {}
+
+    FireBehaviorGridInputs land;
+    land.fuelModelNumber = 101;
+    land.activeMask = mask;
+    auto fire = grid.prepareFireBehavior(shape, land, execution);
+    FireWeatherGridInputs weather;
+    weather.windSpeed = 10;
+    weather.moistureOneHour = one;
+    weather.moistureTenHour = ten;
+    weather.moistureHundredHour = hundred;
+    weather.moistureLiveHerbaceous = .6;
+    weather.moistureLiveWoody = .9;
+    FireBehaviorGridOutputs results;
+    double rate[6];
+    results.finalSpreadRate = rate;
+    results.status = status;
+    fire.run(weather, results);
+    check(status[0] == CellStatus::Success && std::isfinite(rate[0]), "dead moisture to fire");
+    check(status[5] == CellStatus::Masked, "shared weather and fire mask");
+}
+
 void testUnified(const BehaveGrid& grid, ExecutionOptions options)
 {
     const GridShape shape{2, 4};
@@ -1105,6 +1215,7 @@ int main()
     catch (const std::overflow_error&) {}
     auto testModules = [&](ExecutionOptions options) {
         testExtendedSurface(fuels, grid, options);
+        testDeadMoisture(grid, options);
         testUnified(grid, options);
         testWeatherUpdates(grid, options);
         testWindUpdates(grid, options);

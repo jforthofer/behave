@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 #include <type_traits>
 #include "behaveUnits.h"
 #include "surfaceInputEnums.h"
@@ -462,6 +463,71 @@ private:
     std::shared_ptr<Data> data_;
 };
 
+enum class DeadFuelMoistureMethod { EquilibriumTimeLag };
+
+struct RainWettingParameters
+{
+    double saturation = 2.5; // fraction of dry mass
+    double lagHours = 14;
+    double thresholdMmPerHour = 0.05;
+    double scaleMmPerHour = 8;
+};
+
+struct FuelMoistureOptions
+{
+    DeadFuelMoistureMethod method = DeadFuelMoistureMethod::EquilibriumTimeLag;
+    GridField<double> initialOneHour = .12, initialTenHour = .12, initialHundredHour = .12;
+    FractionUnits::FractionUnitsEnum initialUnits = FractionUnits::Fraction;
+    RainWettingParameters oneHourRain, tenHourRain, hundredHourRain;
+    const unsigned char* activeMask = nullptr;
+    bool solarCorrection = true;
+};
+
+struct AtmosphericGridInputs
+{
+    GridField<double> airTemperature, relativeHumidity;
+    GridField<double> precipitation; // accumulated depth over this interval
+    GridField<double> solarRadiation; // W/m² before shading
+    GridField<double> shade; // fraction blocked
+    GridField<double> fuelLevelWindSpeed;
+    TemperatureUnits::TemperatureUnitsEnum temperatureUnits = TemperatureUnits::Celsius;
+    FractionUnits::FractionUnitsEnum humidityUnits = FractionUnits::Fraction;
+    LengthUnits::LengthUnitsEnum precipitationUnits = LengthUnits::Millimeters;
+    SpeedUnits::SpeedUnitsEnum windSpeedUnits = SpeedUnits::MilesPerHour;
+};
+
+struct FuelMoistureGridOutputs
+{
+    double *moistureOneHour = nullptr, *moistureTenHour = nullptr, *moistureHundredHour = nullptr;
+    CellStatus* status = nullptr;
+    FractionUnits::FractionUnitsEnum units = FractionUnits::Fraction;
+};
+
+// In-memory restart record. All moisture values are fractions of dry mass.
+struct FuelMoistureState
+{
+    GridShape shape;
+    std::vector<double> oneHour, tenHour, hundredHour;
+    std::vector<unsigned char> active;
+};
+
+class PreparedFuelMoisture
+{
+public:
+    void advance(const AtmosphericGridInputs& atmosphere, double elapsedSeconds,
+        const FuelMoistureGridOutputs& outputs = {});
+    FuelMoistureState save() const { return state_; }
+    void restore(const FuelMoistureState& saved);
+
+private:
+    friend class BehaveGrid;
+    PreparedFuelMoisture(GridShape shape, const FuelMoistureOptions& options, ExecutionOptions execution);
+    FuelMoistureState state_;
+    RainWettingParameters rain_[3];
+    ExecutionOptions execution_;
+    bool solar_;
+};
+
 class BehaveGrid
 {
 public:
@@ -469,6 +535,8 @@ public:
     // rows * columns elements. Outputs must not overlap inputs or one another.
     explicit BehaveGrid(const FuelModels& fuels) : fuels_(fuels) {}
     BehaveGrid(FuelModels&&) = delete;
+    PreparedFuelMoisture prepareFuelMoisture(GridShape shape, const FuelMoistureOptions& options = {},
+        ExecutionOptions execution = {}) const;
     PreparedFireBehavior prepareFireBehavior(GridShape shape, const FireBehaviorGridInputs& landscape,
         ExecutionOptions options = {}) const;
     static bool hasOpenMP();

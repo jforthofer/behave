@@ -216,6 +216,87 @@ simulation.run(weather, results);
   cover surface behavior. The combined path uses the same model 10 crown
   equations as for standard fuels.
 
+### Predicting dead fuel moisture from weather
+
+Use a separate moisture grid to drive the combined fire simulation above.
+This model tracks 1-, 10- and 100-hour dead fuels through time. It runs on
+the CPU with serial or OpenMP execution. The existing fine dead fuel lookup
+tables remain available independently.
+
+After creating `simulation`, `weather` and `results` above, allocate three
+buffers once. Use the same mask for both grids.
+
+```cpp
+FuelMoistureOptions config;
+config.activeMask = land.activeMask;
+config.initialOneHour = .06;
+config.initialTenHour = .08;
+config.initialHundredHour = .12;
+auto moisture = grid.prepareFuelMoisture(shape, config, options);
+
+std::vector<double> one(shape.cellCount()), ten(shape.cellCount()), hundred(shape.cellCount());
+FuelMoistureGridOutputs dead{one.data(), ten.data(), hundred.data()};
+weather.moistureOneHour = one.data();
+weather.moistureTenHour = ten.data();
+weather.moistureHundredHour = hundred.data();
+
+AtmosphericGridInputs air;
+air.airTemperature = 25;       // Celsius
+air.relativeHumidity = .35;    // fraction
+air.solarRadiation = 550;      // W/m²
+air.shade = .25;               // fraction blocked
+air.fuelLevelWindSpeed = 2;    // mph at fuel level
+air.precipitation = 0;         // mm during this interval
+
+moisture.advance(air, 3600, dead);
+simulation.run(weather, results);
+const auto checkpoint = moisture.save();
+
+// Next half hour, with 1 mm of liquid rain
+air.precipitation = 1;
+moisture.advance(air, 1800, dead);
+simulation.run(weather, results);
+```
+
+- Each atmospheric field and initial moisture accepts a scalar or array.
+  Initial moisture defaults to 12% in all classes. Prefer local measurements
+  or spin up using historical weather. The three outputs and all other fire
+  moisture inputs must use the same units. Supply live and foliar moisture
+  separately. Keep the output arrays alive while the fire model reads them.
+- Advance once per weather interval with positive elapsed seconds and
+  representative conditions. Precipitation is interval depth, never a running
+  gauge total. Split steps at changes in rain or weather and apportion depth
+  accordingly. Snow, interception, runoff and snowmelt are not modeled.
+  The fire model can run more frequently using the latest arrays.
+- Shade is a fraction in [0,1]. Use zero shade for radiation already measured
+  at the fuel. Fuel-level wind is distinct from above-canopy fire wind.
+  Radiation and wind default to zero. Set `config.solarCorrection = false`
+  before preparation to use ambient temperature and humidity directly.
+- Masked and invalid cells return NaN and retain their prior state. Request
+  `dead.status` to distinguish them. Missing weather intervals are skipped
+  without interpolation. Invalid initial values in active cells reject setup.
+- `save()` copies the shape, mask and three fractional moisture arrays into
+  memory. Call `moisture.restore(checkpoint)` before replaying the next
+  interval with the same model settings. Restore checks dimensions, active
+  cells and values. Save the simulation clock and settings separately.
+  Restoring updates internal state only. The next advance writes new outputs.
+
+#### Equations and calibration limits
+
+The equilibrium backend uses [Mandel et al. (2014), equations 3 and 4](https://nhess.copernicus.org/articles/14/2829/2014/nhess-14-2829-2014.pdf#page=6).
+It integrates the exponential response for constant conditions over each
+interval. Moisture between wetting and drying equilibria stays unchanged.
+The optional [Byram–Jemison correction in Rothermel et al. (1986), equations 1 and 2](https://www.frames.gov/documents/behaveplus/publications/Rothermel_etal_1986_INT-RP-359.pdf#page=13)
+estimates conditions at the fuel. Applying this fine-fuel correction to all
+three classes is a modeling assumption.
+
+The default liquid-rain parameters are 2.5 saturation fraction, 14 hours
+wetting time, 0.05 mm/h threshold and 8 mm/h scale. These published values
+were fitted for 10-hour fuels. Their use for 1- and 100-hour fuels is provisional.
+Set `config.oneHourRain`, `config.tenHourRain` and `config.hundredHourRain`
+independently for local calibration. Check against measured moisture before
+operational use. Nelson is an external comparison model only.
+
 ### Repeated weather updates on the CPU
 
 When fuel moisture and terrain stay fixed, prepare the standard surface grid

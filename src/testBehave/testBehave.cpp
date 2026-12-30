@@ -81,6 +81,10 @@ int main()
     testCrownModuleScottAndReinhardt(testInfo, behaveRun);
     testSpotModule(testInfo, behaveRun);
     testSpeedUnitConversion(testInfo, behaveRun);
+    // One inch is exactly 25.4 mm.
+    reportTestResult(testInfo, "Rainfall inches to millimeters",
+        LengthUnits::fromBaseUnits(LengthUnits::toBaseUnits(1.0, LengthUnits::Inches),
+            LengthUnits::Millimeters), 25.4, error_tolerance);
     testIgniteModule(testInfo, behaveRun);
     testSafetyModule(testInfo, behaveRun);
     testContainModule(testInfo, behaveRun);

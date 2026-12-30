@@ -55,6 +55,7 @@ ENDIF()
 SET(SOURCE
     src/behave/behaveGrid.cpp
     src/behave/gridSpread.cpp
+    src/behave/gridFuelMoisture.cpp
     src/behave/behaveRun.cpp
     src/behave/behaveUnits.cpp
     src/behave/canopy_coefficient_table.cpp

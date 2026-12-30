@@ -270,6 +270,32 @@ int main()
 
     }
 
+    std::vector<double> temperatures(n), humidity(n), sunshine(n), rain(n), ten(n), hundred(n);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        temperatures[i] = 22 + .3 * (i % 11);
+        humidity[i] = .4 + .01 * (i % 13);
+        sunshine[i] = 400 + i % 101;
+        rain[i] = i % 20 == 0 ? 2 : 0;
+    }
+    AtmosphericGridInputs atmosphere;
+    atmosphere.airTemperature = temperatures.data();
+    atmosphere.relativeHumidity = humidity.data();
+    atmosphere.solarRadiation = sunshine.data();
+    atmosphere.fuelLevelWindSpeed = 2;
+    atmosphere.precipitation = rain.data();
+    FuelMoistureGridOutputs dead{moisture.data(), ten.data(), hundred.data()};
+    auto deadModel = grid.prepareFuelMoisture(shape);
+    benchmark("Dead moisture serial", n, [&] { deadModel.advance(atmosphere, 3600, dead); });
+    if (BehaveGrid::hasOpenMP())
+    {
+        auto parallel = grid.prepareFuelMoisture(shape, {}, {ExecutionBackend::OpenMP, 4});
+        benchmark("Dead moisture OpenMP (4 threads)", n, [&] { parallel.advance(atmosphere, 3600, dead); });
+        const auto reference = deadModel.save();
+        if (moisture != reference.oneHour || ten != reference.tenHour || hundred != reference.hundredHour)
+            return 1;
+    }
+
     // Additional CPU workloads. Species and resource schedules are shared
     // across cells, while tree diameters and report rates vary.
     std::vector<double> diameters(n);
